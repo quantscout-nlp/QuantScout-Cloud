@@ -1,0 +1,152 @@
+import csv
+import json
+
+import agent.shopify as shopify
+from agent.models import Deal
+from agent.pipeline import run_scan
+from agent.promo.generate import generate_promo
+from agent.reports.excel import read_approvals
+from agent.video.plans import generate_video_plans
+from openpyxl import load_workbook
+
+
+def scan(cfg):
+    return run_scan(cfg, sample=True)
+
+
+def test_sample_scan_writes_reports(cfg):
+    r = scan(cfg)
+    assert r.xlsx.exists() and r.docx.exists() and (r.out_dir / "deals.json").exists()
+    assert r.counts["APPROVABLE"] == 5 and r.counts["REJECTED"] == 5
+    ws = load_workbook(r.xlsx)["All Deals"]
+    assert ws.auto_filter.ref and ws.freeze_panes and [c.value for c in ws[1]][:2] == ["approved", "qty"]
+    assert "Dolls & Barbie" in load_workbook(r.xlsx).sheetnames
+
+
+def test_excel_approvals_round_trip_across_sheets(cfg):
+    r = scan(cfg)
+    wb = load_workbook(r.xlsx)
+    ws = wb["Dolls & Barbie"]
+    ws["A2"], ws["B2"] = "y", 3
+    wb.save(r.xlsx)
+    got = read_approvals(r.xlsx)
+    assert list(got.values()) == [3]
+
+
+def test_dry_run_writes_nothing(cfg):
+    r = run_scan(cfg, sample=True, dry_run=True)
+    assert r.out_dir is None and not cfg.path("output").exists()
+
+
+def test_history_hides_unchanged_repeats(cfg, monkeypatch):
+    import agent.pipeline as pl
+    from agent.sample import SampleMarket, SampleRecalls, SampleSource
+    monkeypatch.setattr(pl, "build_sources", lambda c, s: ([SampleSource(c)], []))
+    monkeypatch.setattr(pl, "build_markets", lambda c, s: [SampleMarket(c)])
+    monkeypatch.setattr(pl, "RecallChecker", lambda c: SampleRecalls())
+    first = run_scan(cfg, sample=False, make_reports=False)
+    second = run_scan(cfg, sample=False, make_reports=False)
+    assert len(first.deals) == 12 and len(second.deals) == 0 and second.hidden_seen == 12
+
+
+def test_promo_and_video_outputs(cfg):
+    r = scan(cfg)
+    out = generate_promo(cfg, r.out_dir)
+    for name in ("social_captions.csv", "ad_copy.csv", "website_copy.md", "google_shopping_feed.tsv", "content_calendar.csv"):
+        assert (out / name).exists()
+    cal = list(csv.DictReader((out / "content_calendar.csv").open(encoding="utf-8")))
+    assert len(cal) == 90 and {c["platform"] for c in cal} == {"facebook", "instagram", "tiktok", "snapchat", "threads", "whatsapp", "youtube"}
+    for ad in csv.DictReader((out / "ad_copy.csv").open(encoding="utf-8")):
+        assert len(ad["headline (30)"]) <= 30 and len(ad["description (90)"]) <= 90
+    for row in csv.DictReader((out / "social_captions.csv").open(encoding="utf-8")):
+        if row["platform"] == "snapchat":
+            assert len(row["caption"]) <= 80
+    vids = generate_video_plans(cfg, r.out_dir)
+    assert len(list(vids.glob("*.md"))) == 5
+
+
+class FakeResp:
+    def __init__(self, data): self._d = data
+    def json(self): return self._d
+
+
+def fake_shopify(calls, barcode_new_api=True):
+    def fake(method, url, json=None, **kw):
+        q = json["query"]
+        calls.append(q.split("(")[0].split("{")[0].strip() + ":" + q[:40].replace("\n", " "))
+        if "locations(" in q:
+            return FakeResp({"data": {"locations": {"nodes": [{"id": "gid://shopify/Location/1", "name": "Shop", "isActive": True}]}}})
+        if "productVariants" in q:
+            return FakeResp({"data": {"productVariants": {"nodes": []}}})
+        if "collections(" in q:
+            return FakeResp({"data": {"collections": {"nodes": []}}})
+        if "collectionCreate" in q:
+            return FakeResp({"data": {"collectionCreate": {"collection": {"id": "gid://shopify/Collection/9"}, "userErrors": []}}})
+        if "productSet" in q:
+            variant = json["variables"]["input"]["variants"][0]
+            if "barcodes" in variant and not barcode_new_api:
+                return FakeResp({"errors": [{"message": "InputObject 'ProductVariantSetInput' doesn't accept argument 'barcodes'"}]})
+            return FakeResp({"data": {"productSet": {"product": {"id": "gid://shopify/Product/42", "handle": "barbie", "title": "Barbie", "status": "DRAFT"}, "userErrors": []}}})
+        raise AssertionError(q)
+    return fake
+
+
+def test_shopify_payload_is_draft_with_expected_fields(cfg):
+    r = scan(cfg)
+    deals = {d["title"]: Deal.from_dict(d) for d in json.loads((r.out_dir / "deals.json").read_text())}
+    p = shopify.build_product_input(deals["Barbie Dreamhouse Playset with Pool"], 2, cfg, "gid://shopify/Location/1", "gid://shopify/Collection/9")
+    v = p["variants"][0]
+    assert p["status"] == "DRAFT" and "files" not in p and p["collections"] == ["gid://shopify/Collection/9"]
+    assert v["price"] == "102.99" and v["sku"] == "887961000012" and v["inventoryQuantities"][0]["quantity"] == 2
+    assert v["barcodes"] == [{"type": "UPC", "value": "887961000012"}] and "compareAtPrice" not in v
+    assert v["inventoryItem"]["cost"] == "49.00" and p["productOptions"][0]["name"] == "Title"
+    coat = shopify.build_product_input(deals["Womens Hooded Puffer Winter Coat"], 1, cfg, "L", None)
+    assert [x["optionValues"][0]["name"] for x in coat["variants"]] == ["S", "M", "L"]
+    assert all("barcodes" not in x and "barcode" not in x for x in coat["variants"])  # no UPC on this one
+    assert len({x["sku"] for x in coat["variants"]}) == 3
+
+
+def test_upload_creates_drafts_logs_and_skips_duplicates(cfg, monkeypatch):
+    r = scan(cfg)
+    deals = {d["title"]: Deal.from_dict(d) for d in json.loads((r.out_dir / "deals.json").read_text())}
+    calls = []
+    monkeypatch.setattr(shopify, "request", fake_shopify(calls))
+    monkeypatch.setattr(shopify, "sleep", lambda s: None)
+    monkeypatch.setenv("SHOPIFY_STORE_DOMAIN", "demo.myshopify.com")
+    monkeypatch.setenv("SHOPIFY_ADMIN_TOKEN", "shpat_x")
+    chosen = [(deals["Barbie Dreamhouse Playset with Pool"], 2), (deals["Recalled Baby Rocker Seat"], 1)]
+    stats = shopify.upload_deals(shopify.ShopifyClient(cfg), cfg, chosen, r.out_dir)
+    assert stats == {"created": 1, "skipped": 1, "failed": 0}   # recalled item blocked
+    log = list(csv.DictReader(cfg.path("output", "uploaded_log.csv").open(encoding="utf-8")))
+    assert log[0]["product_id"] == "gid://shopify/Product/42" and log[0]["needs_own_photos"] == "Y"
+    again = shopify.upload_deals(shopify.ShopifyClient(cfg), cfg, chosen[:1], r.out_dir)
+    assert again["skipped"] == 1 and again["created"] == 0       # already in uploaded_log
+    out = generate_promo(cfg, r.out_dir)                          # feed now includes the uploaded product
+    assert len(list(csv.reader((out / "google_shopping_feed.tsv").open(encoding="utf-8"), delimiter="\t"))) == 2
+
+
+def test_upload_falls_back_to_old_barcode_field(cfg, monkeypatch):
+    r = scan(cfg)
+    deal = next(Deal.from_dict(d) for d in json.loads((r.out_dir / "deals.json").read_text()) if d["title"].startswith("Barbie"))
+    monkeypatch.setattr(shopify, "request", fake_shopify([], barcode_new_api=False))
+    monkeypatch.setattr(shopify, "sleep", lambda s: None)
+    monkeypatch.setenv("SHOPIFY_STORE_DOMAIN", "demo.myshopify.com")
+    monkeypatch.setenv("SHOPIFY_ADMIN_TOKEN", "x")
+    client = shopify.ShopifyClient(cfg)
+    assert shopify.upload_deals(client, cfg, [(deal, 1)], r.out_dir)["created"] == 1 and client.barcode_field == "barcode"
+
+
+def test_dry_run_upload_calls_nothing(cfg, monkeypatch):
+    r = scan(cfg)
+    deal = Deal.from_dict(json.loads((r.out_dir / "deals.json").read_text())[0])
+    monkeypatch.setattr(shopify, "request", lambda *a, **k: (_ for _ in ()).throw(AssertionError("network call")))
+    assert shopify.upload_deals(shopify.ShopifyClient(cfg, dry_run=True), cfg, [(deal, 1)], r.out_dir)["failed"] == 0
+
+
+def test_client_requires_credentials(cfg, monkeypatch):
+    monkeypatch.delenv("SHOPIFY_ADMIN_TOKEN", raising=False)
+    try:
+        shopify.ShopifyClient(cfg)
+        assert False
+    except shopify.ShopifyError as e:
+        assert ".env" in str(e)
