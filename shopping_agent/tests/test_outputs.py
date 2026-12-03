@@ -38,15 +38,92 @@ def test_dry_run_writes_nothing(cfg):
     assert r.out_dir is None and not cfg.path("output").exists()
 
 
-def test_history_hides_unchanged_repeats(cfg, monkeypatch):
-    import shopping_agent as pl
-    from shopping_agent import SampleMarket, SampleRecalls, SampleSource
-    monkeypatch.setattr(pl, "build_sources", lambda c, s: ([SampleSource(c)], []))
-    monkeypatch.setattr(pl, "build_markets", lambda c, s: [SampleMarket(c)])
-    monkeypatch.setattr(pl, "RecallChecker", lambda c: SampleRecalls())
-    first = run_scan(cfg, sample=False, make_reports=False)
-    second = run_scan(cfg, sample=False, make_reports=False)
-    assert len(first.deals) == 12 and len(second.deals) == 0 and second.hidden_seen == 12
+def _live_like(monkeypatch, markets=None):
+    """Run the real (non-sample) code path with the sample data, so history is used."""
+    import shopping_agent as sa
+    monkeypatch.setattr(sa, "build_sources", lambda c, s: ([sa.SampleSource(c)], []))
+    monkeypatch.setattr(sa, "build_markets", lambda c, s: markets if markets is not None else [sa.SampleMarket(c)])
+    monkeypatch.setattr(sa, "RecallChecker", lambda c: sa.SampleRecalls())
+
+
+def _a_day_passes(cfg):
+    import sqlite3
+    db = sqlite3.connect(str(cfg.path("data", "history.sqlite")))
+    db.execute("UPDATE seen SET last_seen='2020-01-01 00:00:00'")
+    db.commit()
+    db.close()
+
+
+def test_history_same_day_rerun_shows_everything_next_day_hides_settled(cfg, monkeypatch):
+    _live_like(monkeypatch)
+    first = run_scan(cfg, make_reports=False)
+    again = run_scan(cfg, make_reports=False)
+    assert len(first.deals) == 12 and len(again.deals) == 12 and again.hidden_seen == 0   # same day: nothing hidden
+    _a_day_passes(cfg)
+    tomorrow = run_scan(cfg, make_reports=False)
+    assert tomorrow.hidden_seen == 12 and tomorrow.deals == []
+
+
+def test_deals_past_the_lookup_limit_stay_eligible(cfg, monkeypatch):
+    _live_like(monkeypatch)
+    cfg.data["scoring"]["enrich_limit"] = 3
+    run_scan(cfg, make_reports=False)
+    _a_day_passes(cfg)
+    tomorrow = run_scan(cfg, make_reports=False)
+    assert tomorrow.hidden_seen == 3 and len(tomorrow.deals) == 9     # only the 3 that got a lookup are settled
+
+
+def test_failed_lookups_are_retried_next_day(cfg, monkeypatch):
+    class Boom:
+        name = "boom"
+
+        def lookup(self, deal):
+            raise RuntimeError("api down")
+
+    _live_like(monkeypatch, markets=[Boom()])
+    run_scan(cfg, make_reports=False)
+    _a_day_passes(cfg)
+    assert run_scan(cfg, make_reports=False).hidden_seen == 0
+
+
+def test_rerun_never_overwrites_earlier_workbook_and_approvals_are_found(cfg):
+    import shopping_agent as sa
+    r1 = run_scan(cfg, sample=True)
+    assert sa.active_run(cfg) == r1.out_dir
+    wb = load_workbook(r1.xlsx)
+    wb["All Deals"]["A2"] = "Y"
+    wb.save(r1.xlsx)
+    r2 = run_scan(cfg, sample=True)
+    assert r2.out_dir != r1.out_dir and r2.out_dir.name.endswith("_r02")
+    assert len(read_approvals(r1.xlsx)) == 1                       # earlier approvals untouched
+    assert sa.active_run(cfg) == r1.out_dir                         # the run that holds approvals wins
+    assert len(sa.run_dirs(cfg)) == 2
+    r3 = run_scan(cfg, sample=True)
+    assert r3.out_dir.name.endswith("_r03") and sa.active_run(cfg) == r1.out_dir
+
+
+def test_active_run_is_newest_when_nothing_approved(cfg):
+    import shopping_agent as sa
+    run_scan(cfg, sample=True)
+    r2 = run_scan(cfg, sample=True)
+    assert sa.active_run(cfg) == r2.out_dir
+
+
+def test_video_limit_applies_after_approvals(cfg):
+    import shopping_agent as sa
+    r = scan(cfg)
+    approvable = [d for d in sa.load_deals(r.out_dir / "deals.json") if d.status == "APPROVABLE"]
+    last = approvable[-1]                                           # the lowest-ranked opportunity
+    wb = load_workbook(r.xlsx)
+    ws = wb["All Deals"]
+    id_col = [c.value for c in ws[1]].index("deal_id") + 1
+    for row in range(2, ws.max_row + 1):
+        if ws.cell(row, id_col).value == last.deal_id:
+            ws.cell(row, 1).value = "Y"
+    wb.save(r.xlsx)
+    assert [d.deal_id for d in sa.select_deals(cfg, r.out_dir, limit=2)] == [last.deal_id]
+    assert any(last.deal_id in f.name for f in generate_video_plans(cfg, r.out_dir).glob("*.md"))
+    assert len(sa.select_deals(cfg, r.out_dir, top_n=3)) == 3        # explicit --top still means "best N"
 
 
 def test_promo_and_video_outputs(cfg):

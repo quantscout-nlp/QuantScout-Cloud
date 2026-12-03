@@ -83,3 +83,12 @@ def test_compare_at_off_by_default_and_never_below_price(cfg):
 
 def test_round_price():
     assert round_price(102.56, True) == 102.99 and round_price(10.2, False) == 10.2
+
+
+def test_dedupe_prefers_in_stock_offer_even_if_pricier():
+    cheap_oos, pricey = barbie(retailer="Target", price=40.0, in_stock=False), barbie(price=49.0)
+    for order in ([cheap_oos, pricey], [pricey, cheap_oos]):
+        kept = dedupe(order)
+        assert len(kept) == 1 and kept[0].in_stock and kept[0].price == 49.0
+    both_out = dedupe([barbie(price=55.0, in_stock=False), barbie(retailer="Target", price=40.0, in_stock=False)])
+    assert both_out[0].price == 40.0                                  # nothing in stock: cheapest

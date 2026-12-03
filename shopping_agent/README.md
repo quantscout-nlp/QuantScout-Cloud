@@ -140,8 +140,13 @@ risk), `LEAD_ONLY` (headline from a deal feed, verify it), `MARKET_APPROX` (resa
   guarantee: check cpsc.gov before buying toys and baby items.
 - **Posting is manual.** The agent writes captions and a calendar; you post them. Automating logins to Facebook, Instagram,
   TikTok or Snapchat violates their terms and can get your accounts banned.
-- **Hidden repeats:** deals you already saw at the same price are hidden so each day shows what is new.
-  Turn off with `scoring.hide_seen_unchanged: false`.
+- **Reruns are safe.** Every scan writes a new folder (`output\2026-12-03`, then `..._r02`, `..._r03`), so a second scan
+  never overwrites a workbook you already marked. `upload`, `promo` and `video` use the newest run that has `approved = Y`
+  rows (or the newest run if none do); `upload --file path\to\deals.xlsx` picks one explicitly.
+- **Hidden repeats:** a deal is hidden only if you saw it on an **earlier day**, at the **same price**, and its resale lookup
+  **finished**. Scanning twice in one day shows everything both times. Deals past the `enrich_limit` or hit by an API
+  failure stay eligible until they get a lookup. Turn hiding off with `scoring.hide_seen_unchanged: false`.
+- **Duplicates across stores:** when two retailers sell the same product, the agent keeps an in-stock offer first, then the cheaper one.
 - **API field names** for Walmart and RedCircle are parsed defensively but were written from their public docs. If a
   source returns nothing, check `logs\agent.log`, then compare one raw response with the parser in `shopping_agent.py`.
 - **Shopify API version** defaults to `2026-10` (`shopify.api_version` in `config.yaml`). If Shopify says the version is

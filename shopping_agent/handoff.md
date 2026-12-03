@@ -19,7 +19,7 @@ instructions** over patch-by-hand guidance. Walk them through anything that need
 | Settings | `config.yaml` (categories, profit rules, pricing, promo) |
 | Secrets | `.env` (create from `.env.example`; never commit or print it) |
 | Docs | `README.md` (setup, key walkthrough, scoring, Task Scheduler) |
-| Tests | `tests/` (37 tests, all external APIs mocked) |
+| Tests | `tests/` (43 tests, all external APIs mocked) |
 
 ## 2. What it does
 
@@ -45,7 +45,7 @@ CPSC recall screen -> Excel (sheet per category, Y/N approval column) + Word sum
 ## 3. Current state: what is and is not proven
 
 **Proven (in the cloud, no real keys):**
-- 37 tests pass; `pyflakes` is clean.
+- 43 tests pass; `pyflakes` is clean.
 - Every command runs end to end on built-in sample data (`--sample`), including the Excel round trip (mark Y, read back),
   an upload dry run, slideshow rendering with ffmpeg, and the Shopify upload flow against a mocked API.
 - The Shopify `productSet` input shape was checked against Shopify's live GraphQL schema (variants use `barcodes: [{type, value}]`,
@@ -73,7 +73,7 @@ CPSC recall screen -> Excel (sheet per category, Y/N approval column) + Word sum
 
 1. Copy `shopping_agent/` to `F:\Shopping_Agent\` (or `git pull` the branch). Open a terminal there.
 2. `python -m venv .venv`, activate it, `pip install -r requirements.txt` (Python 3.11+; 3.13 was used in the cloud).
-3. `python -m pytest -q` -> expect `37 passed`. Then `python shopping_agent.py scan --sample` and open the Excel/Word files.
+3. `python -m pytest -q` -> expect `43 passed`. Then `python shopping_agent.py scan --sample` and open the Excel/Word files.
 4. `copy .env.example .env`. Walk the user through the two keys in `README.md` section 2:
    - **Best Buy**: developer.bestbuy.com > Get API Key > activate by email > `BESTBUY_API_KEY`.
    - **Shopify**: dev.shopify.com > Create app (Start from Dev Dashboard) > release a version with scopes
@@ -117,7 +117,12 @@ CPSC recall screen -> Excel (sheet per category, Y/N approval column) + Word sum
 - Uploading is idempotent: skips deals already in `output\uploaded_log.csv` or whose barcode/SKU already exists in the store.
 - Approvals are read from the Excel file (any sheet, column `approved` = Y, column `qty` = units per variant). Deal details come from
   `output\<date>\deals.json`, not from Excel, so edits to Excel cells do not change what is uploaded.
-- History (`data\history.sqlite`) hides deals already seen at the same price; turn off with `scoring.hide_seen_unchanged: false`.
+- Each scan writes a NEW run folder (`output\<date>`, `<date>_r02`, ...); nothing is overwritten. `upload`/`promo`/`video`
+  use `active_run()`: the newest recent run whose workbook has any `approved = Y` row, else the newest run.
+- History (`data\history.sqlite`) hides a deal only if it was seen on an earlier day, at the same price, with its resale lookup
+  completed (`resolved = 1`). Same-day reruns hide nothing; deals past `enrich_limit` or with failed lookups stay eligible.
+- Dedupe keeps an in-stock offer before comparing prices. `select_deals(limit=...)` applies the video cap AFTER approvals;
+  `promo --top N` is an explicit "best N" request and ignores approvals.
 - Single file by request. If you split it up later, keep the command names and `config.yaml` keys unchanged.
 
 ## 7. Known gaps and good next steps

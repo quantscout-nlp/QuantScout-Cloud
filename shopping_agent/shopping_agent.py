@@ -281,11 +281,11 @@ def classify(text: str, categories: dict) -> str:
 # ============================================================================
 
 def dedupe(deals: list[Deal]) -> list[Deal]:
-    """One row per product (UPC, else normalized title); keep the lowest buy price."""
+    """One row per product (UPC, else normalized title). Keep an in-stock offer if there is one, then the lowest price."""
     best: dict[str, Deal] = {}
     for d in deals:
         cur = best.get(d.product_key)
-        if cur is None or d.price < cur.price:
+        if cur is None or (not d.in_stock, d.price) < (not cur.in_stock, cur.price):
             best[d.product_key] = d
     return list(best.values())
 
@@ -829,26 +829,43 @@ class RecallChecker:
 # ============================================================================
 
 class History:
-    def __init__(self, path: Path):
+    """A deal is hidden from today's report only when it was seen on an EARLIER day at the same price AND its
+    resale lookup finished then. Same-day reruns show everything, and deals that never got a lookup stay eligible."""
+
+    def __init__(self, path: Path, today: str | None = None):
         path.parent.mkdir(parents=True, exist_ok=True)
+        self.today = today or date.today().isoformat()
         self.db = sqlite3.connect(str(path))
         self.db.execute("""CREATE TABLE IF NOT EXISTS seen (
             deal_id TEXT PRIMARY KEY, title TEXT, retailer TEXT, first_seen TEXT, last_seen TEXT,
-            last_price REAL, lowest_price REAL)""")
+            last_price REAL, lowest_price REAL, resolved INTEGER NOT NULL DEFAULT 1)""")
+        try:
+            self.db.execute("ALTER TABLE seen ADD COLUMN resolved INTEGER NOT NULL DEFAULT 1")
+        except sqlite3.OperationalError:
+            pass  # column already exists
+        self._settled: set[str] = set()
 
     def annotate(self, deals: list[Deal]) -> None:
         for d in deals:
-            row = self.db.execute("SELECT last_price FROM seen WHERE deal_id=?", (d.deal_id,)).fetchone()
+            row = self.db.execute("SELECT last_price, last_seen, resolved FROM seen WHERE deal_id=?", (d.deal_id,)).fetchone()
             d.seen_before = row is not None
             d.prev_price = row[0] if row else None
+            if row and row[2] and str(row[1])[:10] != self.today:
+                self._settled.add(d.deal_id)
 
-    def record(self, deals: list[Deal]) -> None:
+    def is_settled(self, deal: Deal) -> bool:
+        """Seen on an earlier day, resale lookup completed, and the price has not changed."""
+        return deal.deal_id in self._settled and deal.prev_price == deal.price
+
+    def record(self, deals: list[Deal], resolved_ids: set[str] | None = None) -> None:
         stamp = now_iso()
+        resolved_ids = set() if resolved_ids is None else resolved_ids
         for d in deals:
-            self.db.execute("""INSERT INTO seen VALUES (?,?,?,?,?,?,?)
+            self.db.execute("""INSERT INTO seen (deal_id, title, retailer, first_seen, last_seen, last_price, lowest_price, resolved)
+                VALUES (?,?,?,?,?,?,?,?)
                 ON CONFLICT(deal_id) DO UPDATE SET last_seen=excluded.last_seen, last_price=excluded.last_price,
-                lowest_price=MIN(lowest_price, excluded.last_price)""",
-                            (d.deal_id, d.title, d.retailer, stamp, stamp, d.price, d.price))
+                lowest_price=MIN(lowest_price, excluded.last_price), resolved=excluded.resolved""",
+                            (d.deal_id, d.title, d.retailer, stamp, stamp, d.price, d.price, int(d.deal_id in resolved_ids)))
         self.db.commit()
 
     def close(self):
@@ -1544,14 +1561,17 @@ def upload_deals(client: ShopifyClient, cfg, chosen: list[tuple[Deal, int]], run
 # agent.selection: Which deals to promote: the ones you approved, else the best approvable ones.
 # ============================================================================
 
-def select_deals(cfg, run_dir: Path, top_n: int | None = None, default_top: int = 10) -> list[Deal]:
+def select_deals(cfg, run_dir: Path, top_n: int | None = None, limit: int | None = None, default_top: int = 10) -> list[Deal]:
+    """top_n: an explicit 'feature the best N' request (ignores approvals).
+    Otherwise: the deals you approved, or the best approvable ones if you approved none; `limit` caps either list."""
     deals = load_deals(run_dir / "deals.json")
     if top_n:
         return [d for d in deals if d.status == "APPROVABLE"][:top_n]
     xlsx = sorted(run_dir.glob("deals_*.xlsx"))
     approved = read_approvals(xlsx[-1]) if xlsx else {}
     picks = [d for d in deals if d.deal_id in approved and d.status != "REJECTED"]
-    return picks or [d for d in deals if d.status == "APPROVABLE"][:default_top]
+    picks = picks or [d for d in deals if d.status == "APPROVABLE"][:default_top]
+    return picks[:limit] if limit else picks
 
 
 def product_links(cfg) -> dict[str, dict]:
@@ -1841,7 +1861,7 @@ def render_slideshow(deal, cfg, photos_dir: Path, out_file: Path) -> bool:
 def generate_video_plans(cfg, run_dir: Path, render: bool = False) -> Path:
     out = run_dir / "video"
     out.mkdir(exist_ok=True)
-    deals = select_deals(cfg, run_dir, cfg.get("video", "top_n", default=5))
+    deals = select_deals(cfg, run_dir, limit=cfg.get("video", "top_n", default=5))  # approved first, then cap
     links = product_links(cfg)
     index = []
     for d in deals:
@@ -1903,24 +1923,42 @@ def build_markets(cfg: Config, sample: bool):
 
 
 def enrich(deals: list[Deal], markets, cfg: Config) -> set[str]:
-    """Look up resale data for the best candidates. Returns the ids that were looked up."""
+    """Look up resale data for the best candidates.
+    Returns the ids whose lookups ALL completed. Deals over the limit, or hit by a failed lookup, are not returned,
+    so history keeps them eligible for a later run."""
     limit = cfg.get("scoring", "enrich_limit", default=80)
     order = sorted(deals, key=lambda d: (0 if d.channel == "in-store" else 1, -(d.percent_off or 0)))[:limit]
     failures = {m.name: 0 for m in markets}
+    complete: set[str] = set()
     for d in order:
+        ok = bool(markets)
         for m in markets:
             if failures[m.name] >= 3:
+                ok = False
                 continue
             try:
                 for k, v in m.lookup(d).items():
                     setattr(d, k, v)
                 failures[m.name] = 0
             except Exception as exc:
+                ok = False
                 failures[m.name] += 1
                 log.warning("%s lookup failed for %r: %s", m.name, d.title[:40], exc)
                 if failures[m.name] >= 3:
                     log.error("%s failed 3 times in a row; skipping it for the rest of this run", m.name)
-    return {d.deal_id for d in order}
+        if ok:
+            complete.add(d.deal_id)
+    return complete
+
+
+def new_run_dir(cfg: Config) -> Path:
+    """output/<date>, or <date>_r02, _r03... so a rerun never overwrites an earlier workbook and its approvals."""
+    base = cfg.path("output", date.today().isoformat())
+    run, n = base, 1
+    while (run / "deals.json").exists():
+        n += 1
+        run = base.with_name(f"{base.name}_r{n:02d}")
+    return run
 
 
 def run_scan(cfg: Config, *, sample: bool = False, dry_run: bool = False, only: list[str] | None = None,
@@ -1944,7 +1982,7 @@ def run_scan(cfg: Config, *, sample: bool = False, dry_run: bool = False, only: 
     if history:
         history.annotate(deals)
         if cfg.get("scoring", "hide_seen_unchanged", default=True):
-            keep = [d for d in deals if not (d.seen_before and d.prev_price == d.price)]
+            keep = [d for d in deals if not history.is_settled(d)]
             hidden, deals = len(deals) - len(keep), keep
 
     looked_up = enrich(deals, build_markets(cfg, sample), cfg)
@@ -1963,12 +2001,12 @@ def run_scan(cfg: Config, *, sample: bool = False, dry_run: bool = False, only: 
     result = ScanResult(deals=deals, hidden_seen=hidden, skipped_sources=skipped,
                         counts={s: sum(1 for d in deals if d.status == s) for s in ORDER})
     if history:
-        history.record(deals)
+        history.record(deals, looked_up)
         history.close()
     if dry_run or not make_reports:
         return result
 
-    result.out_dir = cfg.path("output", date.today().isoformat())
+    result.out_dir = new_run_dir(cfg)
     result.out_dir.mkdir(parents=True, exist_ok=True)
     save_deals(deals, result.out_dir / "deals.json")
     result.xlsx = write_excel(deals, cfg, result.out_dir / f"deals_{date.today().isoformat()}.xlsx", result)
@@ -1991,8 +2029,22 @@ def setup_logging(cfg) -> None:
         root.addHandler(h)
 
 
-def latest_run_dir(cfg) -> Path | None:
-    runs = sorted(p for p in cfg.path("output").glob("20*") if (p / "deals.json").exists()) if cfg.path("output").exists() else []
+def run_dirs(cfg) -> list[Path]:
+    out = cfg.path("output")
+    return sorted(p for p in out.glob("20*") if (p / "deals.json").exists()) if out.exists() else []
+
+
+def active_run(cfg) -> Path | None:
+    """The newest recent run whose workbook has approved = Y rows (so a later rescan never hides your
+    approvals); if none has any, the newest run."""
+    runs = run_dirs(cfg)
+    for run in reversed(runs[-10:]):
+        for xlsx in sorted(run.glob("deals_*.xlsx")):
+            try:
+                if read_approvals(xlsx):
+                    return run
+            except Exception as exc:  # e.g. the file is open in Excel
+                log.warning("could not read approvals from %s: %s", xlsx, exc)
     return runs[-1] if runs else None
 
 
@@ -2022,14 +2074,14 @@ def cmd_scan(cfg, args):
 
 
 def cmd_upload(cfg, args):
-    run = Path(args.file).parent if args.file else latest_run_dir(cfg)
+    run = Path(args.file).parent if args.file else active_run(cfg)
     if not run:
         sys.exit("No scan output found. Run: python shopping_agent.py scan")
     xlsx = Path(args.file) if args.file else sorted(run.glob("deals_*.xlsx"))[-1]
     approvals = read_approvals(xlsx)
     by_id = {d.deal_id: d for d in load_deals(run / "deals.json")}
     chosen = [(by_id[i], q) for i, q in approvals.items() if i in by_id]
-    print(f"{xlsx.name}: {len(chosen)} rows marked approved = Y")
+    print(f"Using {run.name}/{xlsx.name}: {len(chosen)} rows marked approved = Y")
     if not chosen:
         print("Open the Excel file, set approved = Y on the deals you want, save, and run this again.")
         return
@@ -2038,7 +2090,7 @@ def cmd_upload(cfg, args):
 
 
 def cmd_promo(cfg, args):
-    run = latest_run_dir(cfg)
+    run = active_run(cfg)
     if not run:
         sys.exit("No scan output found. Run: python shopping_agent.py scan")
     out = generate_promo(cfg, run, top_n=args.top)
@@ -2046,7 +2098,7 @@ def cmd_promo(cfg, args):
 
 
 def cmd_video(cfg, args):
-    run = latest_run_dir(cfg)
+    run = active_run(cfg)
     if not run:
         sys.exit("No scan output found. Run: python shopping_agent.py scan")
     out = generate_video_plans(cfg, run, render=args.render or cfg.get("video", "render_slideshows", default=False))
