@@ -224,11 +224,12 @@ def owned_by_sma920(api: Alpaca, symbol: str) -> bool:
     return False
 
 
-def cancel_sma920_stops(api: Alpaca, symbol: str) -> str:
-    """Cancel this symbol's SMA920 stop orders and wait until they are final."""
+def cancel_sma920_stops(api: Alpaca, symbol: str):
+    """Cancel this symbol's SMA920 stop orders and wait until they are final.
+    Returns (note, canceled_orders) so a failed exit can restore protection."""
     stops = open_sma920_stops(api, symbol)
     if DRY_RUN:
-        return f"DRY_RUN: would cancel {len(stops)} stop order(s)"
+        return f"DRY_RUN: would cancel {len(stops)} stop order(s)", []
     for o in stops:
         try:
             api.delete(f"/v2/orders/{o['id']}")
@@ -243,7 +244,7 @@ def cancel_sma920_stops(api: Alpaca, symbol: str) -> str:
             time.sleep(1)
         else:
             raise RuntimeError(f"stop order {o['id']} for {symbol} did not cancel in time")
-    return f"canceled {len(stops)} stop order(s)"
+    return f"canceled {len(stops)} stop order(s)", stops
 
 
 def fmt_qty(qty: float) -> str:
@@ -297,7 +298,8 @@ def run_signal(api: Alpaca) -> None:
     buying_power = float(api.account()["buying_power"])
 
     routine_skips = 0
-    for d in engine.decide(usable, held, buying_power):
+    owned = {t for t in held if owned_by_sma920(api, t)}   # only these may be sold by us
+    for d in engine.decide(usable, held, buying_power, exit_eligible=owned):
         if d["action"] == engine.SKIP and d["reason"] in ROUTINE_SKIPS:
             routine_skips += 1   # counted, not journaled: ~thousands of rows a day otherwise
             continue
@@ -305,12 +307,8 @@ def run_signal(api: Alpaca) -> None:
         ticker = d["ticker"]
 
         if d["action"] == engine.SELL:
-            if not owned_by_sma920(api, ticker):
-                row.update(action=engine.SKIP, reason="bearish cross, but position not opened by SMA920")
-                journal(row)
-                continue
             cid = engine.client_order_id(ticker, row["signal_date"], engine.SELL)
-            cancel_note = cancel_sma920_stops(api, ticker)
+            cancel_note, canceled = cancel_sma920_stops(api, ticker)
             qty = positions[ticker] if DRY_RUN else api.position_qty(ticker)
             if qty is None:
                 row.update(action=engine.SKIP, reason="position already closed (stop filled)",
@@ -319,6 +317,15 @@ def run_signal(api: Alpaca) -> None:
                 continue
             status = submit(api, {"symbol": ticker, "qty": fmt_qty(float(qty)), "side": "sell",
                                   "type": "market", "time_in_force": "opg", "client_order_id": cid})
+            if status.startswith("ERROR") and canceled:
+                # The exit failed after its stop was canceled: put the same stop back.
+                old = canceled[0]
+                restored = submit(api, {"symbol": ticker, "qty": old["qty"], "side": "sell",
+                                        "type": "stop", "stop_price": old["stop_price"],
+                                        "time_in_force": "gtc",
+                                        "client_order_id": engine.client_order_id(
+                                            ticker, row["signal_date"], "STOPR")})
+                status += f"; STOP RESTORED at {old['stop_price']}: {restored}"
             row.update(shares=fmt_qty(float(qty)), order_id=cid, status=f"{cancel_note}; {status}")
 
         elif d["action"] == engine.BUY:

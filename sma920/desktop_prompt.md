@@ -30,7 +30,7 @@ Finish and validate a deterministic, long-only daily SMA 9 / SMA 20 crossover bo
 - Anything that spends money, places orders, or touches the live account.
 
 ## Order of work
-1. Setup and tests (expect 27 passed). 2. Build the watchlist from the 147 symbols. 3. Dry run, check 3 tickers by hand, run twice, confirm no duplicate orders. 4. Ask me, then go live on paper and schedule. 5. QuantConnect: A, B, A; the two A runs must have the same `Fill Fingerprint`. 6. Report.
+1. Setup and tests (expect 31 passed). 2. Build the watchlist from the 147 symbols. 3. Dry run, check 3 tickers by hand, run twice, confirm no duplicate orders. 4. Ask me, then go live on paper and schedule. 5. QuantConnect: A, B, A; the two A runs must have the same `Fill Fingerprint`. 6. Report.
 
 ## Report format (after each step)
 Step done, what you ran, result in one line, anything that surprised you, next step. If a check fails, stop and show the output; do not work around it.

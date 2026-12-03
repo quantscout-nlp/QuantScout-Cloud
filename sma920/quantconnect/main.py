@@ -106,7 +106,7 @@ class Sma920Crossover(QCAlgorithm):
             ticket.cancel()
 
     # ------------------------------------------------------------------
-    def on_order_events(self, order_event: OrderEvent):
+    def on_order_event(self, order_event: OrderEvent):
         if order_event.status != OrderStatus.FILLED:
             return
         order = self.transactions.get_order_by_id(order_event.order_id)

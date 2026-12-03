@@ -9,7 +9,7 @@ Paste this whole file into Claude Desktop (Claude Code, local) with the repo ope
 
 ## Steps
 1. **Setup.** `git pull`, then `pip install -r sma920/requirements.txt`. Confirm `.env` has `ALPACA_PAPER_API_KEY` and `ALPACA_PAPER_SECRET_KEY` (paper keys only, never the live ones).
-2. **Tests.** In `sma920/`: `python -m pytest -q`. Expect 27 passed.
+2. **Tests.** In `sma920/`: `python -m pytest -q`. Expect 31 passed.
 3. **Watchlist = my 147-symbol list.** It lives in my local bot `F:\Claude API AI Trading Bot\alpaca_momentum_bot.py` (the watchlist variable), not in this repo. Copy those 147 symbols to `sma920/raw_symbols.txt`, then run `python build_watchlist.py raw_symbols.txt`. Report parsed/kept/dropped counts (expect about 147; list any dropped). Commit `universal_watchlist.txt` (not `raw_symbols.txt`).
    - Later option: my 2,825-symbol universe (market cap over $500M, price over $5, no ETFs, built from massive.com S3 flat files, relayed through Railway). Use it only after steps 4 and 5 below, and only if I ask.
 4. **Dry run.** After 4:30 PM ET on a trading day: `python sma920_bot.py signal`. Check `sma920_journal.csv` against 3 tickers by hand (SMA9/SMA20 on T and T-1). Run it a second time and confirm no duplicate orders. Report the "Evaluated X of Y tickers" line; X should be close to Y.

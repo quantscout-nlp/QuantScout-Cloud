@@ -209,7 +209,8 @@ def _record(ticker: str, action: str, reason: str, ind: Optional[Dict] = None,
 def decide(bars_by_ticker: Dict[str, pd.DataFrame],
            held_tickers: Iterable[str],
            buying_power: float,
-           cross_exit: bool = True) -> List[Dict]:
+           cross_exit: bool = True,
+           exit_eligible: Optional[Iterable[str]] = None) -> List[Dict]:
     """
     Return one decision per ticker: exits first (alphabetical), then entries.
     Entry candidates that pass every filter are ranked by 20-day average dollar
@@ -221,11 +222,15 @@ def decide(bars_by_ticker: Dict[str, pd.DataFrame],
     buying_power   : available buying power; reduced by each BUY in order.
     cross_exit     : True = exit on bearish cross (strategy rules).
                      False = no cross exit (used only by backtest Version B).
+    exit_eligible  : tickers this strategy may sell (those it opened). Held
+                     tickers outside it are HOLD, still occupy a slot, and
+                     never free one. None = every held ticker is eligible.
 
     Actions: BUY (shares set), SELL (full position; shares None),
     HOLD (held, no exit signal) or SKIP (with reason).
     """
     held = set(held_tickers)
+    eligible = held if exit_eligible is None else held & set(exit_eligible)
     remaining = float(buying_power)
     decisions: List[Dict] = []
 
@@ -238,6 +243,9 @@ def decide(bars_by_ticker: Dict[str, pd.DataFrame],
             continue
         if not cross_exit:
             decisions.append(_record(ticker, HOLD, "held; cross exit disabled", ind))
+            continue
+        if ticker not in eligible:
+            decisions.append(_record(ticker, HOLD, "held by another strategy; not ours to exit", ind))
             continue
         bearish = ind["sma9_prev"] >= ind["sma20_prev"] and ind["sma9"] < ind["sma20"]
         if bearish:

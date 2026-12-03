@@ -219,3 +219,20 @@ def test_adv20_uses_last_20_bars():
     ind = eng.indicators(make_bars(BULLISH, volume=1_000))
     expected = (19 * 10.0 * 1_000 + 12.0 * 1_000) / 20
     assert ind["adv20"] == pytest.approx(expected)
+
+
+def test_unowned_position_is_never_sold_and_keeps_its_slot():
+    held = {f"H{i:02d}" for i in range(20)}
+    held_bars = {h: make_bars(FLAT) for h in held}
+    held_bars["H00"] = make_bars(BEARISH)               # bearish cross, but not ours
+    bars = {**held_bars, "NEW": make_bars(BULLISH)}
+    out = eng.decide(bars, held, 1_000_000, exit_eligible=held - {"H00"})
+    assert one(out, "H00")["action"] == eng.HOLD
+    assert one(out, "NEW")["action"] == eng.SKIP
+    assert one(out, "NEW")["reason"].startswith("position cap reached")
+
+
+def test_owned_position_still_sells_when_eligible():
+    held_bars = {"AAA": make_bars(BEARISH)}
+    out = eng.decide(held_bars, {"AAA"}, 50_000, exit_eligible={"AAA"})
+    assert one(out, "AAA")["action"] == eng.SELL
