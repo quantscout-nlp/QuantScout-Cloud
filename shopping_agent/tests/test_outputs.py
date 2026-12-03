@@ -1,12 +1,12 @@
 import csv
 import json
 
-import agent.shopify as shopify
-from agent.models import Deal
-from agent.pipeline import run_scan
-from agent.promo.generate import generate_promo
-from agent.reports.excel import read_approvals
-from agent.video.plans import generate_video_plans
+import shopping_agent as shopify
+from shopping_agent import Deal
+from shopping_agent import run_scan
+from shopping_agent import generate_promo
+from shopping_agent import read_approvals
+from shopping_agent import generate_video_plans
 from openpyxl import load_workbook
 
 
@@ -39,8 +39,8 @@ def test_dry_run_writes_nothing(cfg):
 
 
 def test_history_hides_unchanged_repeats(cfg, monkeypatch):
-    import agent.pipeline as pl
-    from agent.sample import SampleMarket, SampleRecalls, SampleSource
+    import shopping_agent as pl
+    from shopping_agent import SampleMarket, SampleRecalls, SampleSource
     monkeypatch.setattr(pl, "build_sources", lambda c, s: ([SampleSource(c)], []))
     monkeypatch.setattr(pl, "build_markets", lambda c, s: [SampleMarket(c)])
     monkeypatch.setattr(pl, "RecallChecker", lambda c: SampleRecalls())
@@ -150,3 +150,71 @@ def test_client_requires_credentials(cfg, monkeypatch):
         assert False
     except shopify.ShopifyError as e:
         assert ".env" in str(e)
+
+
+def test_client_credentials_token_fetched_cached_and_used(cfg, monkeypatch):
+    monkeypatch.delenv("SHOPIFY_ADMIN_TOKEN", raising=False)
+    monkeypatch.setenv("SHOPIFY_STORE_DOMAIN", "demo-store")          # short form is expanded
+    monkeypatch.setenv("SHOPIFY_CLIENT_ID", "cid")
+    monkeypatch.setenv("SHOPIFY_CLIENT_SECRET", "sec")
+    seen = []
+
+    def fake(method, url, json=None, data=None, headers=None, **kw):
+        seen.append((url, data, headers))
+        if url.endswith("/admin/oauth/access_token"):
+            return FakeResp({"access_token": f"tok{len(seen)}", "expires_in": 86399})
+        return FakeResp({"data": {"shop": {"name": "Demo"}}})
+
+    monkeypatch.setattr(shopify, "request", fake)
+    c = shopify.ShopifyClient(cfg)
+    assert c.domain == "demo-store.myshopify.com"
+    c.gql("query { shop { name } }")
+    c.gql("query { shop { name } }")
+    token_calls = [s for s in seen if s[0].endswith("/admin/oauth/access_token")]
+    assert len(token_calls) == 1 and token_calls[0][1] == {"grant_type": "client_credentials", "client_id": "cid", "client_secret": "sec"}
+    assert seen[1][2]["X-Shopify-Access-Token"] == "tok1"
+    c._expires = 0                                                    # simulate the 24h expiry
+    c.gql("query { shop { name } }")
+    assert len([s for s in seen if s[0].endswith("/admin/oauth/access_token")]) == 2
+
+
+def test_static_admin_token_still_works(cfg, monkeypatch):
+    monkeypatch.setenv("SHOPIFY_STORE_DOMAIN", "demo.myshopify.com")
+    monkeypatch.setenv("SHOPIFY_ADMIN_TOKEN", "shpat_abc")
+    assert shopify.ShopifyClient(cfg).access_token() == "shpat_abc"
+
+
+def test_shop_not_permitted_gives_a_useful_hint(cfg, monkeypatch):
+    monkeypatch.delenv("SHOPIFY_ADMIN_TOKEN", raising=False)
+    monkeypatch.setenv("SHOPIFY_STORE_DOMAIN", "demo.myshopify.com")
+    monkeypatch.setenv("SHOPIFY_CLIENT_ID", "cid")
+    monkeypatch.setenv("SHOPIFY_CLIENT_SECRET", "sec")
+
+    def boom(*a, **k):
+        raise shopify.HTTPFailure("400 from demo: Oauth error shop_not_permitted")
+
+    monkeypatch.setattr(shopify, "request", boom)
+    try:
+        shopify.ShopifyClient(cfg).access_token()
+        assert False
+    except shopify.ShopifyError as e:
+        assert "same Shopify organization" in str(e)
+
+
+def test_check_command_reports_ok(cfg, monkeypatch, capsys):
+    monkeypatch.setenv("BESTBUY_API_KEY", "k")
+    monkeypatch.setenv("SHOPIFY_STORE_DOMAIN", "demo.myshopify.com")
+    monkeypatch.setenv("SHOPIFY_ADMIN_TOKEN", "shpat_abc")
+    monkeypatch.setattr(shopify, "get_json", lambda url, **k: {"products": [{"name": "TV", "salePrice": 99}]})
+    monkeypatch.setattr(shopify.ShopifyClient, "gql", lambda self, q, v=None: {
+        "shop": {"name": "Demo", "myshopifyDomain": "demo.myshopify.com"},
+        "locations": {"nodes": [{"name": "Shop", "isActive": True}]},
+        "currentAppInstallation": {"accessScopes": [{"handle": h} for h in ("write_products", "read_products", "write_inventory")]}})
+    shopify.cmd_check(cfg, None)
+    out = capsys.readouterr().out
+    assert "key works" in out and "connected to 'Demo'" in out and "All good." in out and "FAIL" not in out
+    monkeypatch.setattr(shopify.ShopifyClient, "gql", lambda self, q, v=None: {
+        "shop": {"name": "Demo", "myshopifyDomain": "d"}, "locations": {"nodes": []},
+        "currentAppInstallation": {"accessScopes": [{"handle": "read_products"}]}})
+    shopify.cmd_check(cfg, None)
+    assert "missing access scopes: write_inventory, write_products" in capsys.readouterr().out

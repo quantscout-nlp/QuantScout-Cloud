@@ -4,4 +4,4 @@ REM Schedule this file with Windows Task Scheduler (see README.md, "Run it every
 cd /d "%~dp0"
 if exist .venv\Scripts\activate.bat call .venv\Scripts\activate.bat
 if not exist logs mkdir logs
-python main.py daily >> logs\daily_run.log 2>&1
+python shopping_agent.py daily >> logs\daily_run.log 2>&1

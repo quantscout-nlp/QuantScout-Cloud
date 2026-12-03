@@ -1,5 +1,5 @@
-from agent.models import Deal, normalize_upc
-from agent.scoring import compare_at_price, dedupe, evaluate, round_price
+from shopping_agent import Deal, normalize_upc
+from shopping_agent import compare_at_price, dedupe, evaluate, round_price
 
 
 def barbie(**kw):

@@ -3,17 +3,17 @@ import base64
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
-import agent.http as http
-from agent.categories import classify
-from agent.market.ebay import clean_query, median_price
-from agent.market.keepa import parse_product
-from agent.models import Deal
-from agent.safety import recall_matches
-from agent.sources.bestbuy import BestBuySource
-from agent.sources.instore import COLUMNS, InStoreSource, write_template
-from agent.sources.redcircle import RedCircleSource
-from agent.sources.slickdeals import SlickdealsSource
-from agent.sources.walmart import WalmartSource, sign_headers
+import shopping_agent as http
+from shopping_agent import classify
+from shopping_agent import clean_query, median_price
+from shopping_agent import parse_product
+from shopping_agent import Deal
+from shopping_agent import recall_matches
+from shopping_agent import BestBuySource
+from shopping_agent import INSTORE_COLUMNS as COLUMNS, InStoreSource, write_template
+from shopping_agent import RedCircleSource
+from shopping_agent import SlickdealsSource
+from shopping_agent import WalmartSource, sign_headers
 
 
 def test_bestbuy_parse():
