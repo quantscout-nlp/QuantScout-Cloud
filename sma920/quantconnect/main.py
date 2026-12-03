@@ -18,8 +18,12 @@ from collections import deque
 import pandas as pd
 
 import sma920_engine as engine
+import watchlist_data  # QC cloud does not accept .txt; generated from universal_watchlist.txt
+
+engine.WATCHLIST = list(watchlist_data.WATCHLIST)
 
 START_DATE = (2020, 1, 1)
+END_DATE = (2026, 11, 30)   # fixed window so repeat runs see identical data
 STARTING_CASH = 50000
 BAR_HISTORY = 30
 BRACKET_STOP_PCT = 0.01
@@ -33,7 +37,12 @@ class Sma920Crossover(QCAlgorithm):
         if self._version not in ("A", "B"):
             raise ValueError(f"parameter 'version' must be A or B, got {self._version}")
 
+        if len(engine.WATCHLIST) != 138:
+            raise ValueError(f"expected the 138-symbol watchlist, got {len(engine.WATCHLIST)}")
+        self.log(f"SMA920 WATCHLIST | {len(engine.WATCHLIST)} symbols")
+
         self.set_start_date(*START_DATE)
+        self.set_end_date(*END_DATE)
         self.set_cash(STARTING_CASH)
 
         self._symbol = {}
@@ -50,6 +59,7 @@ class Sma920Crossover(QCAlgorithm):
         self._stop_ticket = {}
         self._target_ticket = {}
         self._fills = []
+        self._double_fills = 0   # stop and target both filled on one bar (B only)
 
         self.set_warm_up(BAR_HISTORY, Resolution.DAILY)
 
@@ -122,9 +132,20 @@ class Sma920Crossover(QCAlgorithm):
         elif action == "STOP":
             self._stop_ticket.pop(ticker, None)
             self._cancel(self._target_ticket.pop(ticker, None))
+            self._flatten_if_short(ticker, signal_date)
         elif action == "TARGET":
             self._target_ticket.pop(ticker, None)
             self._cancel(self._stop_ticket.pop(ticker, None))
+            self._flatten_if_short(ticker, signal_date)
+
+    def _flatten_if_short(self, ticker, signal_date):
+        # One-cancels-other guard: on a daily bar LEAN can fill both the stop and
+        # the target before the cancel lands, leaving a short. Long only, so close it.
+        symbol = self._symbol[ticker]
+        qty = self.portfolio[symbol].quantity
+        if qty < 0:
+            self._double_fills += 1
+            self.market_order(symbol, -qty, tag=engine.client_order_id(ticker, signal_date, "FLAT"))
 
     def _protect(self, ticker, signal_date, order_event):
         symbol = self._symbol[ticker]
@@ -166,6 +187,8 @@ class Sma920Crossover(QCAlgorithm):
 
         summary = {
             "Version": self._version,
+            "Symbols": str(len(engine.WATCHLIST)),
+            "Double Fills": str(self._double_fills),
             "Trades": str(n),
             "Win Rate": f"{win_rate:.2%}",
             "Avg Win $": f"{avg_win:.2f}",
