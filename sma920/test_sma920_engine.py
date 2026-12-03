@@ -1,0 +1,142 @@
+"""PHASE 1 checks for sma920_engine.py.  Run:  python -m pytest -q"""
+import pandas as pd
+import pytest
+
+import sma920_engine as eng
+
+
+def make_bars(closes, start="2026-01-02"):
+    dates = pd.bdate_range(start=start, periods=len(closes))
+    return pd.DataFrame(
+        {"open": closes,
+         "high": [c + 0.5 for c in closes],
+         "low": [c - 0.5 for c in closes],
+         "close": closes},
+        index=[d.date() for d in dates],
+    )
+
+
+BULLISH = [10.0] * 20 + [12.0]                 # cross on T, Close > SMA9
+CROSS_ON_PREV = [10.0] * 20 + [12.0, 12.0]     # cross happened on T-1
+# Cross on T while Close(T) < SMA9(T): a low close drops out of the SMA9 window.
+CROSS_BELOW_SMA9 = [10.0] * 12 + [1.0] + [10.0] * 8 + [9.9]
+BEARISH = [10.0] * 20 + [8.0]                  # bearish cross on T
+FLAT = [10.0] * 21
+
+
+def one(decisions, ticker):
+    return [d for d in decisions if d["ticker"] == ticker][0]
+
+
+def test_bullish_cross_with_close_above_sma9_buys():
+    d = one(eng.decide({"AAA": make_bars(BULLISH)}, set(), 50_000), "AAA")
+    assert d["action"] == eng.BUY
+    assert d["shares"] == 1500 // 12  # 125
+    assert d["sma9_prev"] <= d["sma20_prev"] and d["sma9"] > d["sma20"]
+
+
+def test_cross_on_previous_bar_produces_nothing():
+    d = one(eng.decide({"AAA": make_bars(CROSS_ON_PREV)}, set(), 50_000), "AAA")
+    assert d["action"] == eng.SKIP
+    assert d["reason"] == "no bullish cross on T"
+
+
+def test_bullish_cross_with_close_not_above_sma9_produces_nothing():
+    bars = make_bars(CROSS_BELOW_SMA9)
+    ind = eng.indicators(bars)
+    assert ind["sma9_prev"] <= ind["sma20_prev"] and ind["sma9"] > ind["sma20"]
+    assert ind["close"] <= ind["sma9"]
+    d = one(eng.decide({"AAA": bars}, set(), 50_000), "AAA")
+    assert d["action"] == eng.SKIP
+    assert d["reason"] == "Close(T) <= SMA9(T)"
+
+
+def test_bearish_cross_on_held_ticker_sells():
+    d = one(eng.decide({"AAA": make_bars(BEARISH)}, {"AAA"}, 50_000), "AAA")
+    assert d["action"] == eng.SELL
+    assert d["shares"] is None
+
+
+def test_held_ticker_without_bearish_cross_holds():
+    d = one(eng.decide({"AAA": make_bars(FLAT)}, {"AAA"}, 50_000), "AAA")
+    assert d["action"] == eng.HOLD
+
+
+def test_cross_exit_disabled_never_sells():
+    d = one(eng.decide({"AAA": make_bars(BEARISH)}, {"AAA"}, 50_000, cross_exit=False), "AAA")
+    assert d["action"] == eng.HOLD
+
+
+def test_fewer_than_21_bars_skips():
+    d = one(eng.decide({"AAA": make_bars(BULLISH[1:])}, set(), 50_000), "AAA")
+    assert d["action"] == eng.SKIP
+    assert "insufficient data" in d["reason"]
+
+
+def test_held_ticker_without_data_skips():
+    d = one(eng.decide({}, {"AAA"}, 50_000), "AAA")
+    assert d["action"] == eng.SKIP
+
+
+def test_same_inputs_give_identical_output():
+    bars = {"BBB": make_bars(BULLISH), "AAA": make_bars(BEARISH),
+            "CCC": make_bars(CROSS_ON_PREV), "DDD": make_bars(CROSS_BELOW_SMA9)}
+    first = eng.decide(bars, {"AAA"}, 50_000)
+    second = eng.decide(bars, {"AAA"}, 50_000)
+    assert first == second
+
+
+def test_exits_first_then_entries_alphabetical():
+    bars = {"ZZZ": make_bars(BULLISH), "MMM": make_bars(BULLISH),
+            "AAA": make_bars(BULLISH), "QQQ": make_bars(BEARISH)}
+    order = [d["ticker"] for d in eng.decide(bars, {"QQQ"}, 50_000)]
+    assert order == ["QQQ", "AAA", "MMM", "ZZZ"]
+
+
+def test_buying_power_reduced_in_alphabetical_order():
+    bars = {"BBB": make_bars(BULLISH), "AAA": make_bars(BULLISH)}
+    # One order costs 125 * 12 = 1500; only one fits.
+    out = eng.decide(bars, set(), 2_000)
+    assert one(out, "AAA")["action"] == eng.BUY
+    assert one(out, "BBB")["action"] == eng.SKIP
+    assert one(out, "BBB")["reason"] == "insufficient buying power"
+
+
+def test_price_above_trade_size_skips():
+    closes = [2000.0] * 20 + [2400.0]
+    d = one(eng.decide({"AAA": make_bars(closes)}, set(), 50_000), "AAA")
+    assert d["action"] == eng.SKIP
+    assert d["shares"] == 0
+
+
+def test_extra_history_does_not_change_result():
+    short = make_bars(BULLISH)
+    long = make_bars([50.0] * 40 + BULLISH, start="2025-11-03")
+    a, b = eng.indicators(short), eng.indicators(long)
+    a.pop("signal_date"), b.pop("signal_date")
+    assert a == b
+
+
+def test_atr14_simple_average_of_true_range():
+    ind = eng.indicators(make_bars(BULLISH))
+    # 13 bars with TR 1.0, last bar TR = max(1.0, |12.5-10|, |11.5-10|) = 2.5
+    assert ind["atr14"] == pytest.approx((13 * 1.0 + 2.5) / 14)
+
+
+def test_stop_price_rounded_to_cent():
+    assert eng.stop_price(100.0, 1.2345) == 97.53   # 100 - 2.469 = 97.531
+    assert eng.stop_price(50.0, 0.0025) == 50.00    # 49.995 rounds half up
+    assert eng.stop_price(50.0, 0.0035) == 49.99    # 49.993 rounds down
+    with pytest.raises(ValueError):
+        eng.stop_price(1.0, 1.0)
+
+
+def test_client_order_id_round_trip():
+    cid = eng.client_order_id("TSLA", "2026-12-02", "BUY")
+    assert cid == "SMA920-TSLA-2026-12-02-BUY"
+    assert eng.parse_client_order_id(cid) == ("TSLA", "2026-12-02", "BUY")
+    assert eng.parse_client_order_id("OTHER-TSLA-2026-12-02-BUY") is None
+
+
+def test_watchlist_is_sorted_and_unique():
+    assert eng.WATCHLIST == sorted(set(eng.WATCHLIST))
