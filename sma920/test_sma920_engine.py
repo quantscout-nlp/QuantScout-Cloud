@@ -140,3 +140,15 @@ def test_client_order_id_round_trip():
 
 def test_watchlist_is_sorted_and_unique():
     assert eng.WATCHLIST == sorted(set(eng.WATCHLIST))
+
+
+def test_parse_watchlist_cleans_sorts_dedupes():
+    text = "tsla, AMD\nbrk-b  # comment\nBAD$ AMD 12345 toolongsym\n# NOPE\nbrk/b"
+    assert eng.parse_watchlist(text) == ["AMD", "BRK.B", "TSLA"]
+
+
+def test_load_watchlist_file_and_fallback(tmp_path):
+    f = tmp_path / "w.txt"
+    f.write_text("zzz\naaa\nZZZ")
+    assert eng.load_watchlist(str(f)) == ["AAA", "ZZZ"]
+    assert eng.load_watchlist(str(tmp_path / "missing.txt")) == sorted(eng.FALLBACK_WATCHLIST)

@@ -63,6 +63,7 @@ SECRET_NAMES = ("ALPACA_PAPER_SECRET_KEY", "ALPACA_PAPER_SECRET", "ALPACA_PAPER_
                 "APCA_API_SECRET_KEY", "ALPACA_SECRET_KEY", "ALPACA_API_SECRET", "ALPACA_SECRET")
 
 ORDER_PREFIX = engine.ORDER_PREFIX + "-"
+ROUTINE_SKIPS = {"no bullish cross on T", "Close(T) <= SMA9(T)"}
 
 
 # ---------------------------------------------------------------------------
@@ -294,7 +295,11 @@ def run_signal(api: Alpaca) -> None:
     held = set(positions) & set(engine.WATCHLIST)   # held by ANY strategy blocks a BUY
     buying_power = float(api.account()["buying_power"])
 
+    routine_skips = 0
     for d in engine.decide(usable, held, buying_power):
+        if d["action"] == engine.SKIP and d["reason"] in ROUTINE_SKIPS:
+            routine_skips += 1   # counted, not journaled: ~thousands of rows a day otherwise
+            continue
         row = dict(d, run="signal", run_time=run_time, signal_date=d["signal_date"] or t_str)
         ticker = d["ticker"]
 
@@ -322,6 +327,9 @@ def run_signal(api: Alpaca) -> None:
             row.update(order_id=cid, status=status)
 
         journal(row)
+
+    print(f"Evaluated {len(usable)} of {len(engine.WATCHLIST)} tickers; "
+          f"{routine_skips} had no signal (not journaled).")
 
 
 # ---------------------------------------------------------------------------

@@ -13,7 +13,9 @@ same rules.
 from __future__ import annotations
 
 import math
+import re
 from decimal import Decimal, ROUND_HALF_UP
+from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Tuple
 
 import pandas as pd
@@ -30,15 +32,43 @@ MIN_BARS = 21  # SMA_SLOW bars for SMA20(T) plus one more for SMA20(T-1)
 
 ORDER_PREFIX = "SMA920"
 
-# Fixed, version-controlled watchlist. No dynamic screening.
-# Always processed in alphabetical order.
-WATCHLIST = sorted([
+# Fixed, version-controlled watchlist, loaded from universal_watchlist.txt
+# (one ticker per line or comma/space separated; '#' starts a comment).
+# Always sorted alphabetically and de-duplicated. If the file is missing the
+# built-in fallback list below is used.
+WATCHLIST_FILE = "universal_watchlist.txt"
+FALLBACK_WATCHLIST = [
     "AMAT", "AMD", "ARM", "ASM", "CCJ", "COIN", "CRWD", "CRWV", "DASH", "DUOL",
     "FIG", "HOOD", "HPE", "IBIT", "INTC", "LEU", "LUNR", "LYFT", "MRVL", "MU",
     "NXE", "OKLO", "OPEN", "ORCL", "PLTR", "QS", "RDDT", "RGTI", "RIVN", "RKLB",
     "SHOP", "SMCI", "SMR", "SNOW", "SOC", "SOFI", "TEM", "TSLA", "TSM", "UBER",
     "UEC", "VST", "WULF",
-])
+]
+_TICKER_RE = re.compile(r"^[A-Z]{1,5}(\.[A-Z])?$")
+
+
+def parse_watchlist(text: str) -> List[str]:
+    """Tokens split on whitespace/commas; '#' comments; upper-cased; invalid dropped; sorted unique."""
+    tickers = set()
+    for line in text.splitlines():
+        line = line.split("#", 1)[0]
+        for token in re.split(r"[\s,;]+", line):
+            token = token.strip().upper().replace("/", ".").replace("-", ".")
+            if _TICKER_RE.match(token):
+                tickers.add(token)
+    return sorted(tickers)
+
+
+def load_watchlist(path: Optional[str] = None) -> List[str]:
+    file = Path(path) if path else Path(__file__).resolve().with_name(WATCHLIST_FILE)
+    try:
+        tickers = parse_watchlist(file.read_text(encoding="utf-8"))
+    except OSError:
+        tickers = []
+    return tickers or sorted(FALLBACK_WATCHLIST)
+
+
+WATCHLIST = load_watchlist()
 
 BUY, SELL, HOLD, SKIP = "BUY", "SELL", "HOLD", "SKIP"
 
