@@ -32,7 +32,7 @@ MIN_BARS = 21  # SMA_SLOW bars for SMA20(T) plus one more for SMA20(T-1)
 MIN_PRICE = 5.0            # skip any ticker whose Close(T) is below this
 MAX_POSITIONS = 20         # cap on total open positions
 ADV_LEN = 20               # bars in the average-dollar-volume ranking window
-MIN_AVG_DOLLAR_VOLUME = 0.0  # liquidity floor on 20-day average dollar volume ($); 0 = off
+MIN_AVG_DOLLAR_VOLUME = 10_000_000.0  # liquidity floor on 20-day average dollar volume ($); 0 = off. Set to $10M (user-approved 2026-12-03)
 
 ORDER_PREFIX = "SMA920"
 

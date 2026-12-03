@@ -162,7 +162,8 @@ def test_below_min_price_skips():
     assert d["reason"] == "Close(T) < min price"
 
 
-def test_buys_ranked_by_dollar_volume_not_alphabet():
+def test_buys_ranked_by_dollar_volume_not_alphabet(monkeypatch):
+    monkeypatch.setattr(eng, "MIN_AVG_DOLLAR_VOLUME", 0.0)   # isolate ranking from the floor
     bars = {"AAA": make_bars(BULLISH, volume=1_000), "BBB": make_bars(BULLISH, volume=9_000_000),
             "CCC": make_bars(BULLISH, volume=500_000)}
     out = eng.decide(bars, set(), 2_000)                 # buying power for exactly one order
