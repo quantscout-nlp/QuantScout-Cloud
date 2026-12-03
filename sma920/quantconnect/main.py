@@ -62,7 +62,7 @@ class Sma920Crossover(QCAlgorithm):
                 continue
             d = bar.time.date()
             self._bars[ticker].append((d, float(bar.open), float(bar.high),
-                                       float(bar.low), float(bar.close)))
+                                       float(bar.low), float(bar.close), float(bar.volume)))
             session = d if session is None or d > session else session
 
         if self.is_warming_up or session is None:
@@ -73,7 +73,7 @@ class Sma920Crossover(QCAlgorithm):
             rows = self._bars[ticker]
             if rows and rows[-1][0] == session:
                 usable[ticker] = pd.DataFrame(
-                    list(rows), columns=["date", "open", "high", "low", "close"]).set_index("date")
+                    list(rows), columns=["date", "open", "high", "low", "close", "volume"]).set_index("date")
 
         held = {t for t, s in self._symbol.items() if self.portfolio[s].invested}
         buying_power = float(self.portfolio.margin_remaining)

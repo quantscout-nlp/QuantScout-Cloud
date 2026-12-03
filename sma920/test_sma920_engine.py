@@ -5,10 +5,11 @@ import pytest
 import sma920_engine as eng
 
 
-def make_bars(closes, start="2026-01-02"):
+def make_bars(closes, start="2026-01-02", volume=1_000_000):
     dates = pd.bdate_range(start=start, periods=len(closes))
     return pd.DataFrame(
-        {"open": closes,
+        {"volume": [volume] * len(closes),
+         "open": closes,
          "high": [c + 0.5 for c in closes],
          "low": [c - 0.5 for c in closes],
          "close": closes},
@@ -95,11 +96,11 @@ def test_exits_first_then_entries_alphabetical():
 
 def test_buying_power_reduced_in_alphabetical_order():
     bars = {"BBB": make_bars(BULLISH), "AAA": make_bars(BULLISH)}
-    # One order costs 125 * 12 = 1500; only one fits.
+    # One order costs 125 * 12 = 1500; only one fits. Equal volume -> ticker breaks the tie.
     out = eng.decide(bars, set(), 2_000)
     assert one(out, "AAA")["action"] == eng.BUY
     assert one(out, "BBB")["action"] == eng.SKIP
-    assert one(out, "BBB")["reason"] == "insufficient buying power"
+    assert one(out, "BBB")["reason"].startswith("insufficient buying power")
 
 
 def test_price_above_trade_size_skips():
@@ -152,3 +153,69 @@ def test_load_watchlist_file_and_fallback(tmp_path):
     f.write_text("zzz\naaa\nZZZ")
     assert eng.load_watchlist(str(f)) == ["AAA", "ZZZ"]
     assert eng.load_watchlist(str(tmp_path / "missing.txt")) == sorted(eng.FALLBACK_WATCHLIST)
+
+
+def test_below_min_price_skips():
+    closes = [3.0] * 20 + [4.0]          # bullish cross, Close 4.00 < 5.00
+    d = one(eng.decide({"AAA": make_bars(closes)}, set(), 50_000), "AAA")
+    assert d["action"] == eng.SKIP
+    assert d["reason"] == "Close(T) < min price"
+
+
+def test_buys_ranked_by_dollar_volume_not_alphabet():
+    bars = {"AAA": make_bars(BULLISH, volume=1_000), "BBB": make_bars(BULLISH, volume=9_000_000),
+            "CCC": make_bars(BULLISH, volume=500_000)}
+    out = eng.decide(bars, set(), 2_000)                 # buying power for exactly one order
+    assert [d["ticker"] for d in out] == ["BBB", "CCC", "AAA"]
+    assert one(out, "BBB")["action"] == eng.BUY
+    assert "rank 1" in one(out, "BBB")["reason"]
+    assert one(out, "CCC")["reason"].startswith("insufficient buying power")
+
+
+def test_position_cap_limits_buys():
+    bars = {f"T{i:02d}": make_bars(BULLISH, volume=1_000_000 + i) for i in range(30)}
+    held = {f"H{i:02d}" for i in range(15)}              # 15 held -> 5 free slots
+    held_bars = {h: make_bars(FLAT) for h in held}
+    out = eng.decide({**bars, **held_bars}, held, 1_000_000)
+    buys = [d for d in out if d["action"] == eng.BUY]
+    assert len(buys) == 5
+    assert [d["ticker"] for d in buys] == [f"T{i:02d}" for i in (29, 28, 27, 26, 25)]
+    capped = [d for d in out if d["action"] == eng.SKIP and d["reason"].startswith("position cap")]
+    assert len(capped) == 25
+
+
+def test_sell_frees_a_slot():
+    held = {f"H{i:02d}" for i in range(20)}
+    held_bars = {h: make_bars(FLAT) for h in held}
+    held_bars["H00"] = make_bars(BEARISH)                # sells at the next open
+    out = eng.decide({**held_bars, "NEW": make_bars(BULLISH)}, held, 1_000_000)
+    assert one(out, "H00")["action"] == eng.SELL
+    assert one(out, "NEW")["action"] == eng.BUY
+
+
+def test_full_book_buys_nothing():
+    held = {f"H{i:02d}" for i in range(20)}
+    held_bars = {h: make_bars(FLAT) for h in held}
+    out = eng.decide({**held_bars, "NEW": make_bars(BULLISH)}, held, 1_000_000)
+    assert one(out, "NEW")["action"] == eng.SKIP
+    assert one(out, "NEW")["reason"].startswith("position cap reached")
+
+
+def test_dollar_volume_floor(monkeypatch):
+    monkeypatch.setattr(eng, "MIN_AVG_DOLLAR_VOLUME", 10_000_000)
+    bars = {"LOW": make_bars(BULLISH, volume=1_000), "HIGH": make_bars(BULLISH, volume=5_000_000)}
+    out = eng.decide(bars, set(), 50_000)
+    assert one(out, "LOW")["reason"] == "20-day avg dollar volume below floor"
+    assert one(out, "HIGH")["action"] == eng.BUY
+
+
+def test_missing_volume_column_skips():
+    bars = make_bars(BULLISH).drop(columns=["volume"])
+    d = one(eng.decide({"AAA": bars}, set(), 50_000), "AAA")
+    assert d["action"] == eng.SKIP and d["reason"] == "missing volume data"
+
+
+def test_adv20_uses_last_20_bars():
+    ind = eng.indicators(make_bars(BULLISH, volume=1_000))
+    expected = (19 * 10.0 * 1_000 + 12.0 * 1_000) / 20
+    assert ind["adv20"] == pytest.approx(expected)

@@ -9,7 +9,7 @@ Paste this whole file into Claude Desktop (Claude Code, local) with the repo ope
 
 ## Steps
 1. **Setup.** `git pull`, then `pip install -r sma920/requirements.txt`. Confirm `.env` has `ALPACA_PAPER_API_KEY` and `ALPACA_PAPER_SECRET_KEY` (paper keys only, never the live ones).
-2. **Tests.** In `sma920/`: `python -m pytest -q`. Expect 19 passed now; more after the selection rules are added.
+2. **Tests.** In `sma920/`: `python -m pytest -q`. Expect 27 passed.
 3. **Watchlist = my 147-symbol list.** It lives in my local bot `F:\Claude API AI Trading Bot\alpaca_momentum_bot.py` (the watchlist variable), not in this repo. Copy those 147 symbols to `sma920/raw_symbols.txt`, then run `python build_watchlist.py raw_symbols.txt`. Report parsed/kept/dropped counts (expect about 147; list any dropped). Commit `universal_watchlist.txt` (not `raw_symbols.txt`).
    - Later option: my 2,825-symbol universe (market cap over $500M, price over $5, no ETFs, built from massive.com S3 flat files, relayed through Railway). Use it only after steps 4 and 5 below, and only if I ask.
 4. **Dry run.** After 4:30 PM ET on a trading day: `python sma920_bot.py signal`. Check `sma920_journal.csv` against 3 tickers by hand (SMA9/SMA20 on T and T-1). Run it a second time and confirm no duplicate orders. Report the "Evaluated X of Y tickers" line; X should be close to Y.
@@ -17,12 +17,17 @@ Paste this whole file into Claude Desktop (Claude Code, local) with the repo ope
 6. **QuantConnect backtest.** In a QC cloud project upload `quantconnect/main.py`, `sma920_engine.py` and `universal_watchlist.txt` (unchanged). Run with project parameter `version=A`, then `version=B`, then `A` again. Compare total return, CAGR, max drawdown, Sharpe, win rate, avg win/loss, trades. The two `A` runs must show the same `Fill Fingerprint`.
 7. **Report back** with the counts from step 3, the dry-run result, and the A vs B table. Then mark PR #7 ready for review.
 
-## Approved rules still to implement (in `sma920_engine.py` `decide()`, with tests, before step 4)
-- Skip any ticker with Close(T) under $5.
-- Rank the day's BUY signals by 20-day average dollar volume (close x volume), highest first; ticker name breaks ties. This needs `volume` in the bars passed to the engine (the bot already fetches it; add it to `fetch_daily_bars`).
-- Cap total open positions at 20: free slots = 20 minus held; buy in rank order until slots or buying power run out. Constants `MIN_PRICE = 5.0`, `MAX_POSITIONS = 20` at the top of the engine.
-- Optional liquidity floor on 20-day average dollar volume: ask me for the number (suggested $10M).
-- Add unit tests for each rule. Keep results deterministic.
+## Selection rules (already implemented and tested in `sma920_engine.py`; constants at the top)
+- `MIN_PRICE = 5.0`: skip any ticker with Close(T) under $5.
+- Buys are ranked by 20-day average dollar volume (highest first, ticker breaks ties).
+- `MAX_POSITIONS = 20`: free slots = 20 minus positions held, plus any being sold; buys stop when slots or buying power run out.
+- `MIN_AVG_DOLLAR_VOLUME = 0.0` (floor is OFF). Before step 4, ask me for a number (suggested $10,000,000) and set it.
+- Bars now carry `volume`; the bot and the QuantConnect algorithm pass it through. Do not change these rules.
+
+## Isolation rules (no cross-project contamination)
+- From `F:\Claude API AI Trading Bot\alpaca_momentum_bot.py` take ONLY the list of 147 ticker symbols. Do not copy, import or modify any of its code, settings, journal or strategy.
+- Do not edit anything under `F:\Claude API AI Trading Bot\`.
+- Strongly recommended: give this bot its own Alpaca PAPER account and keys (`ALPACA_PAPER_API_KEY`, `ALPACA_PAPER_SECRET_KEY` in this project's own `.env`). If it shares the momentum bot's paper account, that bot's positions in the same tickers will block SMA920 buys and count toward the 20-position cap. Ask me which account to use before step 4.
 
 ## Later, only if I ask
 - Signal-count study on the 2,825 universe, then one-at-a-time QC tests of extra quality filters (for example Close above SMA200).

@@ -52,7 +52,7 @@ HERE = Path(__file__).resolve().parent
 JOURNAL_PATH = HERE / "sma920_journal.csv"
 JOURNAL_FIELDS = [
     "run", "run_time", "signal_date", "ticker", "action", "reason",
-    "close", "sma9", "sma20", "sma9_prev", "sma20_prev", "atr14",
+    "close", "sma9", "sma20", "sma9_prev", "sma20_prev", "atr14", "adv20",
     "shares", "stop_price", "order_id", "status",
 ]
 
@@ -63,7 +63,8 @@ SECRET_NAMES = ("ALPACA_PAPER_SECRET_KEY", "ALPACA_PAPER_SECRET", "ALPACA_PAPER_
                 "APCA_API_SECRET_KEY", "ALPACA_SECRET_KEY", "ALPACA_API_SECRET", "ALPACA_SECRET")
 
 ORDER_PREFIX = engine.ORDER_PREFIX + "-"
-ROUTINE_SKIPS = {"no bullish cross on T", "Close(T) <= SMA9(T)"}
+ROUTINE_SKIPS = {"no bullish cross on T", "Close(T) <= SMA9(T)", "Close(T) < min price",
+                 "20-day avg dollar volume below floor"}
 
 
 # ---------------------------------------------------------------------------
@@ -181,14 +182,14 @@ def fetch_daily_bars(api: Alpaca, symbols: List[str], start: date, last_date: da
                 for b in bars:
                     d = pd.Timestamp(b["t"]).tz_convert(ET).date()
                     if d <= last_date:
-                        rows.setdefault(sym, []).append((d, b["o"], b["h"], b["l"], b["c"]))
+                        rows.setdefault(sym, []).append((d, b["o"], b["h"], b["l"], b["c"], b["v"]))
             token = payload.get("next_page_token")
             if not token:
                 break
             params["page_token"] = token
     out = {}
     for sym, r in rows.items():
-        df = pd.DataFrame(sorted(r), columns=["date", "open", "high", "low", "close"])
+        df = pd.DataFrame(sorted(r), columns=["date", "open", "high", "low", "close", "volume"])
         df = df.drop_duplicates("date", keep="last").set_index("date")
         out[sym] = df.iloc[-BARS_TO_FETCH:]
     return out
@@ -255,7 +256,7 @@ def fmt_qty(qty: float) -> str:
 def journal(row: Dict) -> None:
     new_file = not JOURNAL_PATH.exists()
     out = {k: row.get(k, "") for k in JOURNAL_FIELDS}
-    for k in ("close", "sma9", "sma20", "sma9_prev", "sma20_prev", "atr14"):
+    for k in ("close", "sma9", "sma20", "sma9_prev", "sma20_prev", "atr14", "adv20"):
         if isinstance(out[k], float):
             out[k] = f"{out[k]:.4f}"
     with JOURNAL_PATH.open("a", newline="", encoding="utf-8") as f:

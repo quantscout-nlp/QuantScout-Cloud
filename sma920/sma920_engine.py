@@ -29,6 +29,10 @@ ATR_LEN = 14
 ATR_MULT = 2.0
 TRADE_DOLLARS = 1500
 MIN_BARS = 21  # SMA_SLOW bars for SMA20(T) plus one more for SMA20(T-1)
+MIN_PRICE = 5.0            # skip any ticker whose Close(T) is below this
+MAX_POSITIONS = 20         # cap on total open positions
+ADV_LEN = 20               # bars in the average-dollar-volume ranking window
+MIN_AVG_DOLLAR_VOLUME = 0.0  # liquidity floor on 20-day average dollar volume ($); 0 = off
 
 ORDER_PREFIX = "SMA920"
 
@@ -142,6 +146,12 @@ def indicators(bars: pd.DataFrame) -> Dict:
         if not math.isfinite(v) or v <= 0:
             raise ValueError("invalid bar values (NaN, zero or negative)")
 
+    adv20 = None
+    if "volume" in df.columns:
+        volumes = [float(x) for x in df["volume"]]
+        if all(math.isfinite(v) and v >= 0 for v in volumes):
+            adv20 = math.fsum(c * v for c, v in zip(closes[-ADV_LEN:], volumes[-ADV_LEN:])) / ADV_LEN
+
     t = len(closes) - 1  # index of bar T
     p = t - 1            # index of bar T-1
 
@@ -161,6 +171,7 @@ def indicators(bars: pd.DataFrame) -> Dict:
         "sma9_prev": _sma(closes, SMA_FAST, p),
         "sma20_prev": _sma(closes, SMA_SLOW, p),
         "atr14": math.fsum(true_ranges) / ATR_LEN,
+        "adv20": adv20,
     }
 
 
@@ -190,6 +201,7 @@ def _record(ticker: str, action: str, reason: str, ind: Optional[Dict] = None,
         "sma9_prev": ind.get("sma9_prev"),
         "sma20_prev": ind.get("sma20_prev"),
         "atr14": ind.get("atr14"),
+        "adv20": ind.get("adv20"),
         "reason": reason,
     }
 
@@ -199,8 +211,10 @@ def decide(bars_by_ticker: Dict[str, pd.DataFrame],
            buying_power: float,
            cross_exit: bool = True) -> List[Dict]:
     """
-    Return one decision per ticker: exits first, then entries, each group
-    in alphabetical order.
+    Return one decision per ticker: exits first (alphabetical), then entries.
+    Entry candidates that pass every filter are ranked by 20-day average dollar
+    volume (highest first) and bought while open slots (MAX_POSITIONS minus
+    positions held, plus those being sold) and buying power remain.
 
     bars_by_ticker : ticker -> DataFrame of completed daily bars, oldest first.
     held_tickers   : tickers currently held.
@@ -232,11 +246,19 @@ def decide(bars_by_ticker: Dict[str, pd.DataFrame],
             decisions.append(_record(ticker, HOLD, "held; no bearish cross on T", ind))
 
     # --- Entries ---
+    # Pass 1 (alphabetical): filter. Pass 2: rank survivors by 20-day average
+    # dollar volume (highest first, ticker breaks ties) and fill open slots.
+    candidates = []
+    sells = sum(1 for d in decisions if d["action"] == SELL)
+    slots = MAX_POSITIONS - (len(held) - sells)   # a SELL frees its slot at the same open
     for ticker in sorted(set(bars_by_ticker) - held):
         try:
             ind = indicators(bars_by_ticker[ticker])
         except ValueError as exc:
             decisions.append(_record(ticker, SKIP, str(exc)))
+            continue
+        if ind["close"] < MIN_PRICE:
+            decisions.append(_record(ticker, SKIP, "Close(T) < min price", ind))
             continue
         if not ind["close"] > ind["sma9"]:
             decisions.append(_record(ticker, SKIP, "Close(T) <= SMA9(T)", ind))
@@ -245,15 +267,31 @@ def decide(bars_by_ticker: Dict[str, pd.DataFrame],
         if not bullish:
             decisions.append(_record(ticker, SKIP, "no bullish cross on T", ind))
             continue
+        if ind["adv20"] is None:
+            decisions.append(_record(ticker, SKIP, "missing volume data", ind))
+            continue
+        if ind["adv20"] < MIN_AVG_DOLLAR_VOLUME:
+            decisions.append(_record(ticker, SKIP, "20-day avg dollar volume below floor", ind))
+            continue
         shares = math.floor(TRADE_DOLLARS / ind["close"])
         if shares == 0:
             decisions.append(_record(ticker, SKIP, "price above trade size (0 shares)", ind, 0))
             continue
+        candidates.append((ticker, ind, shares))
+
+    candidates.sort(key=lambda c: (-c[1]["adv20"], c[0]))
+    for rank, (ticker, ind, shares) in enumerate(candidates, start=1):
+        if slots <= 0:
+            decisions.append(_record(ticker, SKIP, f"position cap reached (rank {rank})", ind, shares))
+            continue
         cost = shares * ind["close"]
         if cost > remaining:
-            decisions.append(_record(ticker, SKIP, "insufficient buying power", ind, shares))
+            decisions.append(_record(ticker, SKIP, f"insufficient buying power (rank {rank})", ind, shares))
             continue
         remaining -= cost
-        decisions.append(_record(ticker, BUY, "bullish cross on T and Close(T) > SMA9(T)", ind, shares))
+        slots -= 1
+        decisions.append(_record(ticker, BUY,
+                                 f"bullish cross on T, Close(T) > SMA9(T), rank {rank} by 20d dollar volume",
+                                 ind, shares))
 
     return decisions
