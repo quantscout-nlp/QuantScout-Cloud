@@ -1,3 +1,7 @@
 __pycache__/
 *.pyc
 secrets.local.bat
+
+# SMA920 bot: local credentials and journal
+.env
+sma920/sma920_journal.csv
