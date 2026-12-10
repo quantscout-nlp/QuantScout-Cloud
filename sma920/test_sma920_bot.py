@@ -58,3 +58,59 @@ def test_failed_exit_restores_the_stop(monkeypatch, tmp_path):
 def test_successful_exit_does_not_restore(monkeypatch, tmp_path):
     api = run(monkeypatch, tmp_path, fail_exit=False)
     assert [o["time_in_force"] for o in api.posted] == ["opg"]
+
+
+# --- massive.com backup for daily bars ----------------------------------------
+class CalendarOnly:
+    def get(self, path, params=None, base=None):
+        assert path == "/v2/calendar"
+        return [{"date": d.isoformat()} for d in bars().index]
+
+
+def massive_rows():
+    return [(d, r.open, r.high, r.low, r.close, r.volume) for d, r in bars().iterrows()]
+
+
+def test_no_backup_call_when_alpaca_is_complete(monkeypatch):
+    monkeypatch.setattr(bot, "fetch_daily_bars", lambda *a, **k: {"AAA": bars()})
+    monkeypatch.setattr(bot.massive_bars, "fetch", lambda *a: (_ for _ in ()).throw(AssertionError("called")))
+    got, source, _ = bot.fetch_bars_with_fallback(CalendarOnly(), ["AAA"], bars().index[-1])
+    assert source == {"AAA": "alpaca-sip"}
+
+
+def test_backup_fills_a_ticker_missing_the_last_bar(monkeypatch):
+    monkeypatch.setattr(bot, "fetch_daily_bars", lambda *a, **k: {"AAA": bars(), "BBB": bars().iloc[:-1]})
+    monkeypatch.setattr(bot.massive_bars, "fetch", lambda syms, dates: {s: massive_rows() for s in syms})
+    got, source, fetched = bot.fetch_bars_with_fallback(CalendarOnly(), ["AAA", "BBB"], bars().index[-1])
+    assert source == {"AAA": "alpaca-sip", "BBB": "massive.com"}
+    assert got["BBB"].index[-1] == bars().index[-1] and fetched
+
+
+def test_backup_used_when_alpaca_fails(monkeypatch):
+    def down(*a, **k):
+        raise bot.AlpacaError(0, "down")
+    monkeypatch.setattr(bot, "fetch_daily_bars", down)
+    monkeypatch.setattr(bot.massive_bars, "fetch", lambda syms, dates: {s: massive_rows() for s in syms})
+    got, source, _ = bot.fetch_bars_with_fallback(CalendarOnly(), ["AAA"], bars().index[-1])
+    assert source == {"AAA": "massive.com"}
+
+
+def test_both_providers_down_raises(monkeypatch):
+    def down(*a, **k):
+        raise bot.AlpacaError(0, "down")
+    monkeypatch.setattr(bot, "fetch_daily_bars", down)
+    monkeypatch.setattr(bot.massive_bars, "fetch", down)
+    try:
+        bot.fetch_bars_with_fallback(CalendarOnly(), ["AAA"], bars().index[-1])
+    except bot.AlpacaError:
+        return
+    raise AssertionError("expected AlpacaError")
+
+
+def test_old_journal_layout_is_set_aside(monkeypatch, tmp_path):
+    path = tmp_path / "j.csv"
+    path.write_text("run,ticker\nsignal,OLD\n", encoding="utf-8")
+    monkeypatch.setattr(bot, "JOURNAL_PATH", path)
+    bot.journal({"ticker": "AAA", "action": "SKIP", "reason": "x", "bar_source": "massive.com"})
+    assert path.read_text(encoding="utf-8").splitlines()[0] == ",".join(bot.JOURNAL_FIELDS)
+    assert len(list(tmp_path.glob("j.*.old.csv"))) == 1

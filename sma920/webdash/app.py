@@ -25,6 +25,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import massive_bars  # noqa: E402
+
 HERE = Path(__file__).resolve().parent
 ET = ZoneInfo("America/New_York")
 TRADING = "https://paper-api.alpaca.markets"
@@ -184,7 +187,62 @@ def regime(bars, current):
     return {"label": label, "symbol": "SPY", "price": price, "sma50": s50, "sma200": s200}
 
 
+def bars_with_fallback(watch, t):
+    """Alpaca SIP first; massive.com for any ticker without a bar for session t.
+    Returns (bars, set of tickers served by massive.com, SPY bars, SPY source)."""
+    start = t - timedelta(days=130)
+    try:
+        bars = fetch_bars(watch, start, t)
+    except OSError as exc:
+        print(f"Alpaca daily bars failed: {exc}", file=sys.stderr, flush=True)
+        bars = {}
+    backup = set()
+    need = [s for s in watch if not bars.get(s) or bars[s][-1][0] != t]
+    if need and massive_bars.api_key():
+        try:
+            cal = api_get(TRADING, "/v2/calendar", {"start": start.isoformat(), "end": t.isoformat()})
+            sessions = [date.fromisoformat(d["date"]) for d in cal]
+            for sym, rows in massive_bars.fetch(need, sessions).items():
+                if rows[-1][0] == t:
+                    bars[sym] = [(r[0], r[4], r[5]) for r in rows]
+                    backup.add(sym)
+        except (OSError, RuntimeError, ValueError) as exc:
+            print(f"massive.com backup failed: {exc}", file=sys.stderr, flush=True)
+
+    spy_start = t - timedelta(days=330)
+    try:
+        spy = fetch_bars(["SPY"], spy_start, t).get("SPY")
+    except OSError:
+        spy = None
+    spy_source = "Alpaca SIP"
+    if not spy or spy[-1][0] != t:
+        spy = [(r[0], r[4], r[5]) for r in massive_bars.fetch_range("SPY", spy_start, t)]
+        spy_source = massive_bars.SOURCE
+    return bars, backup, spy, spy_source
+
+
+def fetch_news(symbols):
+    """Headlines from the last 24 hours, newest first. Display only: never changes a signal."""
+    wanted = set(symbols)
+    params = {"symbols": ",".join(symbols), "limit": 50, "sort": "desc",
+              "start": (datetime.now(timezone.utc) - timedelta(hours=24)).strftime("%Y-%m-%dT%H:%M:%SZ")}
+    out = {}
+    for _ in range(8):
+        payload = api_get(DATA, "/v1beta1/news", params)
+        for item in payload.get("news") or []:
+            for sym in item.get("symbols") or []:
+                if sym in wanted:
+                    entry = out.setdefault(sym, {"count": 0, "headline": item.get("headline", ""),
+                                                 "url": item.get("url", ""), "at": item.get("created_at")})
+                    entry["count"] += 1
+        if not payload.get("next_page_token"):
+            break
+        params["page_token"] = payload["next_page_token"]
+    return out
+
+
 _bars_cache = {}
+_news_cache = {"at": 0.0, "news": None}
 
 
 def build():
@@ -192,12 +250,23 @@ def build():
     cal = calendar(now)
     t = last_completed_session(cal, now)
     watch = load_watchlist()
-    if _bars_cache.get("date") != t:
-        bars = fetch_bars(watch, t - timedelta(days=130), t)
-        spy = fetch_bars(["SPY"], t - timedelta(days=330), t)["SPY"]
-        _bars_cache.update(date=t, bars=bars, spy=spy)
-    bars, spy = _bars_cache["bars"], _bars_cache["spy"]
+    # Bars are refetched once per session; if the backup was needed, Alpaca is retried every 15 min.
+    stale_backup = _bars_cache.get("used_backup") and time.time() - _bars_cache["at"] > 900
+    if _bars_cache.get("date") != t or stale_backup:
+        bars, backup, spy, spy_source = bars_with_fallback(watch, t)
+        _bars_cache.update(date=t, bars=bars, backup=backup, spy=spy, spy_source=spy_source,
+                           used_backup=bool(backup) or spy_source == massive_bars.SOURCE,
+                           at=time.time(), fetched_at=now.isoformat(timespec="seconds"))
+    bars, spy, backup = _bars_cache["bars"], _bars_cache["spy"], _bars_cache["backup"]
     prices, feed = fetch_prices(watch + ["SPY"])
+    if time.time() - _news_cache["at"] > 600:
+        try:
+            _news_cache["news"] = fetch_news(watch)
+        except (OSError, ValueError) as exc:
+            print(f"News fetch failed: {exc}", file=sys.stderr, flush=True)
+            _news_cache["news"] = None
+        _news_cache["at"] = time.time()
+    news = _news_cache["news"]
 
     rows, skipped = [], []
     for s in watch:
@@ -205,7 +274,10 @@ def build():
         if not b or len(b) < 21 or b[-1][0] != t:
             skipped.append(s)
             continue
-        rows.append(make_row(s, b, prices.get(s)))
+        row = make_row(s, b, prices.get(s))
+        row["bar_source"] = massive_bars.SOURCE if s in backup else "Alpaca SIP"
+        row["news"] = (news or {}).get(s)
+        rows.append(row)
 
     with50 = [r for r in rows if r["above_sma50"] is not None]
     reg = regime(spy, prices.get("SPY"))
@@ -216,6 +288,11 @@ def build():
         "live": True,
         "price_feed": feed,
         "signal_date": t.isoformat(),
+        "bars": {"date": t.isoformat(), "fetched_at": _bars_cache["fetched_at"],
+                 "from_alpaca": sum(r["bar_source"] == "Alpaca SIP" for r in rows),
+                 "from_massive": sum(r["bar_source"] == massive_bars.SOURCE for r in rows),
+                 "spy_source": _bars_cache["spy_source"]},
+        "news_available": news is not None,
         "sessions": [{"date": d["date"], "open": d["open"], "close": d["close"]}
                      for d in cal if d["date"] >= now.date().isoformat()],
         "regime": reg,
@@ -284,6 +361,9 @@ def report(data):
     print(f"Regime: {r['label']} (SPY {r['price']:.2f}, SMA50 {r['sma50']:.2f}, SMA200 {r['sma200']:.2f};"
           f" {r['breadth_above_sma50_pct']:.0f}% of watchlist above SMA50)")
     print(f"Evaluated {len(data['rows'])} of {data['watchlist_size']} tickers")
+    b = data["bars"]
+    print(f"Daily bars {b['date']}: Alpaca SIP {b['from_alpaca']}, massive.com {b['from_massive']}"
+          f" (fetched {b['fetched_at']})")
     for sig in ("BUY", "SELL", "CROSS UP - WAIT", "CROSS DOWN - WAIT"):
         hits = [x for x in data["rows"] if x["signal"] == sig]
         print(f"\n{sig}: {len(hits)}")

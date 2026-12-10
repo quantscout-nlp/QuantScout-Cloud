@@ -27,6 +27,7 @@ import pandas as pd
 import requests
 
 import sma920_engine as engine
+from webdash import massive_bars
 
 # ---------------------------------------------------------------------------
 # Settings
@@ -53,8 +54,9 @@ JOURNAL_PATH = HERE / "sma920_journal.csv"
 JOURNAL_FIELDS = [
     "run", "run_time", "signal_date", "ticker", "action", "reason",
     "close", "sma9", "sma20", "sma9_prev", "sma20_prev", "atr14", "adv20",
-    "shares", "stop_price", "order_id", "status",
+    "shares", "stop_price", "order_id", "status", "bar_source", "bar_fetched_at",
 ]
+ALPACA_SOURCE = "alpaca-sip"
 
 # Paper-key names are checked first so the live keys in the same .env are never picked.
 KEY_NAMES = ("ALPACA_PAPER_API_KEY", "ALPACA_PAPER_KEY", "ALPACA_PAPER_KEY_ID",
@@ -195,6 +197,39 @@ def fetch_daily_bars(api: Alpaca, symbols: List[str], start: date, last_date: da
     return out
 
 
+def fetch_bars_with_fallback(api: Alpaca, symbols: List[str], last_date: date):
+    """Alpaca SIP first. Any ticker without a bar for last_date is refetched from massive.com.
+    A ticker's history always comes from one provider, never a mix.
+    Returns (bars, {ticker: source}, fetched_at)."""
+    start = last_date - timedelta(days=LOOKBACK_CALENDAR_DAYS)
+    failure = None
+    try:
+        bars = fetch_daily_bars(api, symbols, start, last_date)
+    except AlpacaError as exc:
+        bars, failure = {}, exc
+        print(f"WARNING: Alpaca daily bars failed ({exc}); trying {massive_bars.SOURCE}")
+
+    source = {s: ALPACA_SOURCE for s in bars}
+    need = [s for s in symbols
+            if s not in bars or bars[s].empty or bars[s].index[-1] != last_date]
+    if need:
+        try:
+            calendar = api.get("/v2/calendar",
+                               params={"start": start.isoformat(), "end": last_date.isoformat()})
+            sessions = [date.fromisoformat(d["date"]) for d in calendar][-BARS_TO_FETCH:]
+            for sym, rows in massive_bars.fetch(need, sessions).items():
+                if rows and rows[-1][0] == last_date:
+                    df = pd.DataFrame(rows, columns=["date", "open", "high", "low", "close", "volume"])
+                    bars[sym] = df.set_index("date")
+                    source[sym] = massive_bars.SOURCE
+        except (AlpacaError, OSError, RuntimeError, ValueError) as exc:
+            print(f"WARNING: {massive_bars.SOURCE} backup failed ({exc})")
+
+    if failure is not None and not bars:
+        raise failure
+    return bars, source, datetime.now(ET).isoformat(timespec="seconds")
+
+
 # ---------------------------------------------------------------------------
 # Orders
 # ---------------------------------------------------------------------------
@@ -255,6 +290,11 @@ def fmt_qty(qty: float) -> str:
 # Journal
 # ---------------------------------------------------------------------------
 def journal(row: Dict) -> None:
+    if JOURNAL_PATH.exists():
+        with JOURNAL_PATH.open(encoding="utf-8") as f:
+            header = f.readline().strip()
+        if header != ",".join(JOURNAL_FIELDS):   # columns changed: keep the old file aside
+            JOURNAL_PATH.rename(JOURNAL_PATH.with_name(f"{JOURNAL_PATH.stem}.{int(time.time())}.old.csv"))
     new_file = not JOURNAL_PATH.exists()
     out = {k: row.get(k, "") for k in JOURNAL_FIELDS}
     for k in ("close", "sma9", "sma20", "sma9_prev", "sma20_prev", "atr14", "adv20"):
@@ -279,14 +319,17 @@ def run_signal(api: Alpaca) -> None:
     t_str = t_date.isoformat()
     print(f"Signal run | T = {t_str} | DRY_RUN = {DRY_RUN}")
 
-    bars = fetch_daily_bars(api, engine.WATCHLIST,
-                            t_date - timedelta(days=LOOKBACK_CALENDAR_DAYS), t_date)
+    bars, source, fetched_at = fetch_bars_with_fallback(api, engine.WATCHLIST, t_date)
+    backup = sorted(t for t, s in source.items() if s == massive_bars.SOURCE)
+    print(f"Daily bars {t_str} | Alpaca SIP: {len(source) - len(backup)} | "
+          f"{massive_bars.SOURCE}: {len(backup)} | fetched {fetched_at}"
+          + (f" | from backup: {', '.join(backup)}" if backup else ""))
     usable = {}
     for ticker in engine.WATCHLIST:
         df = bars.get(ticker)
         if df is None or df.empty:
             journal({"run": "signal", "run_time": run_time, "signal_date": t_str, "ticker": ticker,
-                     "action": engine.SKIP, "reason": "no data from Alpaca"})
+                     "action": engine.SKIP, "reason": "no data from Alpaca or massive.com"})
         elif df.index[-1] != t_date:
             journal({"run": "signal", "run_time": run_time, "signal_date": t_str, "ticker": ticker,
                      "action": engine.SKIP, "reason": f"stale data (last bar {df.index[-1]})"})
@@ -303,8 +346,9 @@ def run_signal(api: Alpaca) -> None:
         if d["action"] == engine.SKIP and d["reason"] in ROUTINE_SKIPS:
             routine_skips += 1   # counted, not journaled: ~thousands of rows a day otherwise
             continue
-        row = dict(d, run="signal", run_time=run_time, signal_date=d["signal_date"] or t_str)
         ticker = d["ticker"]
+        row = dict(d, run="signal", run_time=run_time, signal_date=d["signal_date"] or t_str,
+                   bar_source=source.get(ticker, ""), bar_fetched_at=fetched_at)
 
         if d["action"] == engine.SELL:
             cid = engine.client_order_id(ticker, row["signal_date"], engine.SELL)
@@ -378,7 +422,9 @@ def run_stop(api: Alpaca) -> None:
             continue
 
         sig = date.fromisoformat(signal_date)
-        df = fetch_daily_bars(api, [ticker], sig - timedelta(days=LOOKBACK_CALENDAR_DAYS), sig).get(ticker)
+        bars, source, fetched_at = fetch_bars_with_fallback(api, [ticker], sig)
+        df = bars.get(ticker)
+        row.update(bar_source=source.get(ticker, ""), bar_fetched_at=fetched_at)
         if df is None or df.empty or df.index[-1] != sig:
             journal(dict(row, action=engine.SKIP, reason="no bar for signal date; stop NOT placed"))
             continue
