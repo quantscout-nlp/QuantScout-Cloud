@@ -8,7 +8,7 @@ Finish and validate a deterministic, long-only daily SMA 9 / SMA 20 crossover bo
 ## Locked strategy (do not change, reinterpret or "improve")
 - **Bars:** daily, completed bars only. T = last completed bar, T-1 = the one before.
 - **Entry:** bullish cross on T (SMA9(T-1) <= SMA20(T-1) and SMA9(T) > SMA20(T)) AND Close(T) > SMA9(T) AND Close(T) >= $5. Buy at the next open (market-on-open).
-- **Exit:** bearish cross on T, sell at the next open. Plus a GTC stop at fill price - 2 x ATR14(T), placed by the 9:35 AM ET run. No profit target.
+- **Exit:** bearish cross on T and Close(T) < SMA9(T), sell at the next open. Plus a GTC stop at fill price - 2 x ATR14(T), placed by the 9:35 AM ET run. No profit target.
 - **Size:** $1,500 per trade, shares = floor(1500 / Close(T)). Long only, one position per ticker.
 - **Selection:** rank the day's buys by 20-day average dollar volume (highest first, ticker breaks ties). Max 20 open positions. Liquidity floor is OFF until I give a number.
 - **Determinism:** one data source (Alpaca split-adjusted daily bars), fixed watchlist file, no randomness, idempotent order ids `SMA920-{ticker}-{date}-{action}`.

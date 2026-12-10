@@ -248,8 +248,10 @@ def decide(bars_by_ticker: Dict[str, pd.DataFrame],
             decisions.append(_record(ticker, HOLD, "held by another strategy; not ours to exit", ind))
             continue
         bearish = ind["sma9_prev"] >= ind["sma20_prev"] and ind["sma9"] < ind["sma20"]
-        if bearish:
-            decisions.append(_record(ticker, SELL, "bearish cross on T", ind))
+        if bearish and ind["close"] < ind["sma9"]:   # price filter (user-approved 2026-12-10)
+            decisions.append(_record(ticker, SELL, "bearish cross on T and Close(T) < SMA9(T)", ind))
+        elif bearish:
+            decisions.append(_record(ticker, HOLD, "held; bearish cross on T but Close(T) >= SMA9(T)", ind))
         else:
             decisions.append(_record(ticker, HOLD, "held; no bearish cross on T", ind))
 

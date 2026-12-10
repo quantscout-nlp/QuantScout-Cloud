@@ -9,7 +9,7 @@ algorithm calls the same decide(), indicators() and stop_price() functions
 that the Alpaca bot uses.
 
 Project parameter "version":
-  A = strategy rules: bearish-cross exit + 2 x ATR14 protective stop (default)
+  A = strategy rules: bearish cross with Close < SMA9 exit + 2 x ATR14 protective stop (default)
   B = fixed bracket: 1% stop-loss / 2% take-profit, no cross exit
 """
 import hashlib

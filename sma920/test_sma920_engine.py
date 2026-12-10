@@ -53,9 +53,21 @@ def test_bullish_cross_with_close_not_above_sma9_produces_nothing():
 
 
 def test_bearish_cross_on_held_ticker_sells():
+    assert eng.indicators(make_bars(BEARISH))["close"] < eng.indicators(make_bars(BEARISH))["sma9"]
     d = one(eng.decide({"AAA": make_bars(BEARISH)}, {"AAA"}, 50_000), "AAA")
     assert d["action"] == eng.SELL
     assert d["shares"] is None
+
+
+def test_bearish_cross_with_close_not_below_sma9_holds():
+    # Mirror of CROSS_BELOW_SMA9: bearish cross on T while Close(T) > SMA9(T).
+    bars = make_bars([10.0] * 12 + [19.0] + [10.0] * 8 + [10.1])
+    ind = eng.indicators(bars)
+    assert ind["sma9_prev"] >= ind["sma20_prev"] and ind["sma9"] < ind["sma20"]
+    assert ind["close"] >= ind["sma9"]
+    d = one(eng.decide({"AAA": bars}, {"AAA"}, 50_000), "AAA")
+    assert d["action"] == eng.HOLD
+    assert d["reason"] == "held; bearish cross on T but Close(T) >= SMA9(T)"
 
 
 def test_held_ticker_without_bearish_cross_holds():

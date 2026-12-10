@@ -4,7 +4,7 @@ Paste this whole file into Claude Desktop (Claude Code, local) with the repo ope
 
 ## Context
 - Repo: `quantscout-nlp/QuantScout-Cloud`, branch `claude/kind-euler-4gaeit` (draft PR #7). Work in `sma920/`.
-- Strategy: daily SMA9/SMA20 bullish cross, buy next open, exit on bearish cross, 2xATR14 stop, $1,500 per trade. Rules live in `sma920_engine.py`. Do not change the crossover or exit logic; the only engine changes allowed are the approved selection rules below.
+- Strategy: daily SMA9/SMA20 bullish cross, buy next open, exit on bearish cross with Close below SMA9 (added 2026-12-10), 2xATR14 stop, $1,500 per trade. Rules live in `sma920_engine.py`. Do not change the crossover or exit logic; the only engine changes allowed are the approved selection rules below.
 - Alpaca PAPER only. Keep `DRY_RUN = True` in `sma920_bot.py` until step 5.
 
 ## Steps
