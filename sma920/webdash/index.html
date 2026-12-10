@@ -48,20 +48,19 @@ a{color:var(--accent)}
   <div class="grid">
     <div class="card"><div class="label">Trading clock (New York)</div><div class="big" id="clock">--:--:--</div><div class="dim" id="today"></div></div>
     <div class="card"><div class="label">Market status</div><div class="big" id="status">…</div><div class="dim" id="countdown"></div></div>
-    <div class="card"><div class="label">Market regime (SPY)</div><div class="big" id="regime">…</div><div class="dim" id="regimeDetail"></div></div>
+    <div class="card"><div class="label">Market regime (SPY)</div><div class="big" id="regime">…</div><div id="spyNow" style="font-variant-numeric:tabular-nums"></div><div class="dim" id="regimeDetail"></div></div>
     <div class="card"><div class="label">Signals now</div><div class="big"><span class="s-BUY" id="nBuy">0</span> buy · <span class="s-SELL" id="nSell">0</span> sell</div><div class="dim" id="evaluated"></div></div>
   </div>
 
   <h2>Watchlist</h2>
   <div class="chips" id="chips"></div>
-  <input id="search" type="search" placeholder="Search ticker or signal, e.g. NVDA or BUY" aria-label="Search">
+  <input id="search" type="search" placeholder="Search any ticker or signal, e.g. META or BUY" aria-label="Search">
   <div style="margin-top:10px">
     <label for="opt">Optional filter <span class="s-WAIT">(in progress)</span></label>
     <select id="opt">
       <option value="off">Off: locked strategy</option>
       <option value="show">News: show last 24 hours</option>
       <option value="hide">News: hide tickers with news</option>
-      <option value="earnings" disabled>Earnings dates: not built yet</option>
     </select>
     <div class="dim" id="optNote">View only. It never changes the signals or the bot, and it has not been backtested.</div>
   </div>
@@ -88,7 +87,7 @@ a{color:var(--accent)}
 <script>
 "use strict";
 const $ = id => document.getElementById(id);
-const COLS = [["ticker","Ticker"],["signal","Signal"],["price","Price"],["change_pct","vs last close"],["sma9","SMA9"],["sma20","SMA20"],["sma50","SMA50"],["above_sma50","Above SMA50"],["adv20","20d $ volume"]];
+const COLS = [["ticker","Ticker"],["signal","Signal"],["price","Price"],["close","Last close"],["change_pct","Change $ (%)"],["sma9","SMA9"],["sma20","SMA20"],["sma50","SMA50"],["above_sma50","Above SMA50"],["adv20","20d $ volume"],["earn","Next earnings (info)"]];
 const FILTERS = ["ALL","BUY","SELL","CROSS UP - WAIT","CROSS DOWN - WAIT","UPTREND","DOWNTREND"];
 const RANK = Object.fromEntries(FILTERS.map((f, i) => [f, i]));
 let data = null, filter = "ALL", sortKey = "signal", sortDir = 1;
@@ -96,6 +95,9 @@ let data = null, filter = "ALL", sortKey = "signal", sortDir = 1;
 const esc = s => String(s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 const num = v => v == null ? "—" : v.toFixed(2);
 const money = v => v >= 1e9 ? "$" + (v/1e9).toFixed(2) + "B" : "$" + Math.round(v/1e6) + "M";
+const signed = v => (v >= 0 ? "+" : "-");
+const changeText = r => { const c = r.change ?? (r.price - r.close); return `${signed(c)}$${Math.abs(c).toFixed(2)} (${signed(r.change_pct)}${Math.abs(r.change_pct).toFixed(2)}%)`; };
+const earnText = e => { if (!e) return "—"; const d = new Date(e.date + "T12:00:00Z").toLocaleDateString("en-US", {timeZone:"UTC", month:"short", day:"numeric", year:"numeric"}); const h = e.time ? +e.time.slice(0, 2) : null; const when = h == null ? "" : h < 10 ? " before open" : h >= 16 ? " after close" : ""; return d + when + (e.status && e.status !== "confirmed" ? " (est.)" : ""); };
 const sigClass = s => s === "BUY" ? "s-BUY" : s === "SELL" ? "s-SELL" : s.includes("WAIT") ? "s-WAIT" : "s-TREND";
 
 function nyNow() {
@@ -127,7 +129,10 @@ function render() {
   const q = $("search").value.trim().toUpperCase();
   const opt = $("opt").value;
   $("optNote").textContent = (opt !== "off" && !data.news_available ? "News is not available right now. " : "") + "View only. It never changes the signals or the bot, and it has not been backtested.";
-  const shown = rows.filter(r => (filter === "ALL" || r.signal === filter) && (!q || r.ticker.includes(q) || r.signal.includes(q)) && !(opt === "hide" && r.news));
+  // A search looks through every ticker, whichever signal button or news option is selected.
+  const pool = q ? rows.concat(data.view_only_rows || []) : rows;
+  const shown = pool.filter(r => q ? (r.ticker.includes(q) || r.signal.includes(q)) : (filter === "ALL" || r.signal === filter) && !(opt === "hide" && r.news));
+  shown.forEach(r => r.earn = r.earnings ? r.earnings.date : null);
   shown.sort((a, b) => {
     let x = a[sortKey], y = b[sortKey];
     if (sortKey === "signal") { x = RANK[x]; y = RANK[y]; }
@@ -138,9 +143,9 @@ function render() {
   $("chips").innerHTML = FILTERS.map(f => `<button type="button" data-f="${f}" aria-pressed="${f === filter}">${f === "ALL" ? "All" : f} (${f === "ALL" ? rows.length : rows.filter(r => r.signal === f).length})</button>`).join("");
   $("head").innerHTML = COLS.map(([k, t]) => `<th data-k="${k}">${t}${k === sortKey ? (sortDir > 0 ? " ▲" : " ▼") : ""}</th>`).join("") + (opt === "show" ? "<th>News (24h)</th>" : "");
   const newsCell = n => !n ? `<td class="news dim">—</td>` : `<td class="news">${n.count}× ${/^https:\/\//.test(n.url) ? `<a href="${esc(n.url)}" target="_blank" rel="noopener noreferrer">${esc(n.headline)}</a>` : esc(n.headline)}</td>`;
-  const tag = r => r.bar_source === "massive.com" ? `<span class="tag" title="Daily bars from massive.com">massive.com</span>` : "";
-  $("body").innerHTML = shown.map(r => `<tr><td><a href="https://www.tradingview.com/symbols/${encodeURIComponent(r.ticker)}/" target="_blank" rel="noopener">${esc(r.ticker)}</a>${tag(r)}</td><td class="sig ${sigClass(r.signal)}">${esc(r.signal)}</td><td>${num(r.price)}</td><td class="${r.change_pct >= 0 ? "s-BUY" : "s-SELL"}">${r.change_pct >= 0 ? "+" : ""}${r.change_pct.toFixed(2)}%</td><td>${num(r.sma9)}</td><td>${num(r.sma20)}</td><td>${num(r.sma50)}</td><td>${r.above_sma50 == null ? "—" : r.above_sma50 ? "Yes" : "No"}</td><td>${money(r.adv20)}</td>${opt === "show" ? newsCell(r.news) : ""}</tr>`).join("") || `<tr><td colspan="10">No ticker matches.</td></tr>`;
-  $("count").textContent = `${shown.length} of ${rows.length} tickers`;
+  const tag = r => (r.view_only ? `<span class="tag" title="Not in the bot's watchlist">view only</span>` : "") + (r.bar_source === "massive.com" ? `<span class="tag" title="Daily bars from massive.com">massive.com</span>` : "");
+  $("body").innerHTML = shown.map(r => `<tr><td><a href="https://www.tradingview.com/symbols/${encodeURIComponent(r.ticker)}/" target="_blank" rel="noopener">${esc(r.ticker)}</a>${tag(r)}</td><td class="sig ${sigClass(r.signal)}">${esc(r.signal)}</td><td>${num(r.price)}</td><td>${num(r.close)}</td><td class="${r.change_pct >= 0 ? "s-BUY" : "s-SELL"}">${changeText(r)}</td><td>${num(r.sma9)}</td><td>${num(r.sma20)}</td><td>${num(r.sma50)}</td><td>${r.above_sma50 == null ? "—" : r.above_sma50 ? "Yes" : "No"}</td><td>${money(r.adv20)}</td><td>${earnText(r.earnings)}</td>${opt === "show" ? newsCell(r.news) : ""}</tr>`).join("") || `<tr><td colspan="12">${q ? esc(q) + " is not in the bot's watchlist." : "No ticker matches."}</td></tr>`;
+  $("count").textContent = q ? `${shown.length} found, searching all tickers` : `${shown.length} of ${rows.length} tickers`;
 }
 
 function barsText(d) {
@@ -158,7 +163,9 @@ function paint() {
   const r = data.regime;
   if (r) {
     $("regime").textContent = r.label; $("regime").className = "big " + r.label;
-    $("regimeDetail").textContent = `SPY ${num(r.price)} · SMA50 ${num(r.sma50)} · SMA200 ${num(r.sma200)} · ${Math.round(r.breadth_above_sma50_pct)}% of watchlist above SMA50`;
+    $("spyNow").textContent = `SPY ${num(r.price)} (current)`;
+    const cmp = r.sma9 == null ? "" : `SMA9 ${num(r.sma9)} · SMA20 ${num(r.sma20)} (info only: SMA9 is ${r.sma9 > r.sma20 ? "above" : "below"} SMA20) · `;
+    $("regimeDetail").textContent = `${cmp}SMA50 ${num(r.sma50)} · SMA200 ${num(r.sma200)} · ${Math.round(r.breadth_above_sma50_pct)}% of watchlist above SMA50`;
   }
   $("nBuy").textContent = rows.filter(x => x.signal === "BUY").length;
   $("nSell").textContent = rows.filter(x => x.signal === "SELL").length;

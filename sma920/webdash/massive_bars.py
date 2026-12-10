@@ -9,7 +9,7 @@ import os
 import time
 import urllib.error
 import urllib.request
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 BASE = "https://api.massive.com"
 SOURCE = "massive.com"
@@ -59,3 +59,18 @@ def fetch_range(symbol, start, end):
     # A daily bar's timestamp is midnight New York time, so the UTC date is the session date.
     return [(datetime.fromtimestamp(b["t"] / 1000, timezone.utc).date(), float(b["o"]), float(b["h"]),
              float(b["l"]), float(b["c"]), float(b["v"])) for b in payload.get("results") or []]
+
+
+def earnings(symbols, today):
+    """Next earnings date per symbol: {symbol: {"date", "time", "status"}}. Information only."""
+    if not api_key():
+        raise RuntimeError("no Massive API key set (MASSIVE_API_KEY or POLYGON_API_KEY)")
+    end = today + timedelta(days=200)
+    payload = _get(f"/benzinga/v1/earnings?ticker.any_of={','.join(symbols)}&date.gte={today.isoformat()}"
+                   f"&date.lte={end.isoformat()}&sort=date.asc&limit=50000")
+    out = {}
+    for e in payload.get("results") or []:
+        if e.get("ticker") and e.get("date"):
+            out.setdefault(e["ticker"], {"date": e["date"], "time": e.get("time"),
+                                         "status": e.get("date_status")})
+    return out

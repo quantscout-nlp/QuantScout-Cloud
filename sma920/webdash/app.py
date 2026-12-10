@@ -38,6 +38,7 @@ PROJECT_FOLDER = os.environ.get(
 REFRESH_SECONDS = 60
 MIN_PRICE = 5.0
 MIN_AVG_DOLLAR_VOLUME = 10_000_000
+VIEW_ONLY = ["MTD", "SNDK"]   # searchable on the dashboard; the bot does not trade them
 
 
 def load_watchlist():
@@ -168,7 +169,7 @@ def make_row(symbol, bars, current):
     bot_buy = (p9 <= p20 and s9 > s20 and close > s9 and close >= MIN_PRICE
                and adv20 >= MIN_AVG_DOLLAR_VOLUME)
     return {"ticker": symbol, "signal": signal, "price": price, "price_time": price_time,
-            "close": close, "change_pct": (price / close - 1) * 100,
+            "close": close, "change": price - close, "change_pct": (price / close - 1) * 100,
             "sma9": s9, "sma20": s20, "sma50": s50, "sma9_prev": p9, "sma20_prev": p20,
             "above_sma50": None if s50 is None else price > s50,
             "adv20": adv20, "bot_buy": bot_buy}
@@ -184,7 +185,9 @@ def regime(bars, current):
         label = "BEAR"
     else:
         label = "MIXED"
-    return {"label": label, "symbol": "SPY", "price": price, "sma50": s50, "sma200": s200}
+    # SMA9 and SMA20 are shown for comparison only; the label uses price, SMA50 and SMA200.
+    return {"label": label, "symbol": "SPY", "price": price, "sma9": sma(closes, 9),
+            "sma20": sma(closes, 20), "sma50": s50, "sma200": s200}
 
 
 def bars_with_fallback(watch, t):
@@ -243,6 +246,7 @@ def fetch_news(symbols):
 
 _bars_cache = {}
 _news_cache = {"at": 0.0, "news": None}
+_earnings_cache = {"at": 0.0, "dates": None}
 
 
 def build():
@@ -250,34 +254,49 @@ def build():
     cal = calendar(now)
     t = last_completed_session(cal, now)
     watch = load_watchlist()
+    extra = [s for s in VIEW_ONLY if s not in watch]
+    symbols = watch + extra
     # Bars are refetched once per session; if the backup was needed, Alpaca is retried every 15 min.
     stale_backup = _bars_cache.get("used_backup") and time.time() - _bars_cache["at"] > 900
     if _bars_cache.get("date") != t or stale_backup:
-        bars, backup, spy, spy_source = bars_with_fallback(watch, t)
+        bars, backup, spy, spy_source = bars_with_fallback(symbols, t)
         _bars_cache.update(date=t, bars=bars, backup=backup, spy=spy, spy_source=spy_source,
                            used_backup=bool(backup) or spy_source == massive_bars.SOURCE,
                            at=time.time(), fetched_at=now.isoformat(timespec="seconds"))
     bars, spy, backup = _bars_cache["bars"], _bars_cache["spy"], _bars_cache["backup"]
-    prices, feed = fetch_prices(watch + ["SPY"])
+    prices, feed = fetch_prices(symbols + ["SPY"])
+    if time.time() - _earnings_cache["at"] > 6 * 3600:
+        try:
+            _earnings_cache["dates"] = massive_bars.earnings(symbols, now.date())
+        except (OSError, RuntimeError, ValueError) as exc:
+            print(f"Earnings fetch failed: {exc}", file=sys.stderr, flush=True)
+            _earnings_cache["dates"] = None
+        _earnings_cache["at"] = time.time()
+    earnings = _earnings_cache["dates"]
     if time.time() - _news_cache["at"] > 600:
         try:
-            _news_cache["news"] = fetch_news(watch)
+            _news_cache["news"] = fetch_news(symbols)
         except (OSError, ValueError) as exc:
             print(f"News fetch failed: {exc}", file=sys.stderr, flush=True)
             _news_cache["news"] = None
         _news_cache["at"] = time.time()
     news = _news_cache["news"]
 
-    rows, skipped = [], []
-    for s in watch:
+    rows, view_only, skipped = [], [], []
+    for s in symbols:
         b = bars.get(s)
         if not b or len(b) < 21 or b[-1][0] != t:
-            skipped.append(s)
+            if s in watch:
+                skipped.append(s)
             continue
         row = make_row(s, b, prices.get(s))
         row["bar_source"] = massive_bars.SOURCE if s in backup else "Alpaca SIP"
         row["news"] = (news or {}).get(s)
-        rows.append(row)
+        row["earnings"] = (earnings or {}).get(s)
+        if s in watch:
+            rows.append(row)
+        else:
+            view_only.append(dict(row, view_only=True, bot_buy=False))
 
     with50 = [r for r in rows if r["above_sma50"] is not None]
     reg = regime(spy, prices.get("SPY"))
@@ -299,6 +318,8 @@ def build():
         "watchlist_size": len(watch),
         "skipped": skipped,
         "rows": rows,
+        "view_only_rows": view_only,
+        "earnings_available": earnings is not None,
         "project_folder": PROJECT_FOLDER,
     }
 
