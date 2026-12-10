@@ -1,0 +1,10 @@
+.env
+output/
+logs/
+data/history*.sqlite
+photos/*
+!photos/.gitkeep
+__pycache__/
+*.pyc
+.pytest_cache/
+walmart_private_key.pem

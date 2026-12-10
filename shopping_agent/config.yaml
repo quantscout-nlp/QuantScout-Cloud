@@ -1,0 +1,125 @@
+# Shopping Agent settings. Edit freely; every value here is a default.
+
+store:
+  name: "My Store"                 # used in SEO titles and captions
+  website: "https://your-website.com"
+  location: { city: "", state: "", zip: "" }   # used for in-store lookups where supported
+
+# ---------------------------------------------------------------------------
+# What to research. `kind` drives shipping cost, weights, variants and safety flags:
+#   seasonal | toy | footwear | apparel
+# ---------------------------------------------------------------------------
+categories:
+  christmas:
+    label: "Christmas & Gifts"
+    kind: seasonal
+    shopify_collection: "Christmas Gifts"
+    keywords: [christmas gadgets, christmas gifts, christmas ornaments, christmas decor, christmas lights, christmas artifacts]
+  dolls:
+    label: "Dolls & Barbie"
+    kind: toy
+    shopify_collection: "Dolls & Barbie"
+    keywords: [barbie doll, baby doll, fashion doll, doll playset]
+  plush:
+    label: "Stuffed Animals"
+    kind: toy
+    shopify_collection: "Stuffed Animals & Plush"
+    keywords: [stuffed animal, plush toy, teddy bear]
+  toy_cars:
+    label: "Kids' Cars"
+    kind: toy
+    shopify_collection: "Cars for Kids"
+    keywords: [die cast cars, rc car, kids ride on car, toy car set]
+  toys:
+    label: "Toys"
+    kind: toy
+    shopify_collection: "Toys"
+    keywords: [kids toys, building toy set, board game]
+  sneakers:
+    label: "Sneakers"
+    kind: footwear
+    shopify_collection: "Sneakers"
+    keywords: [mens sneakers, womens sneakers]
+  outerwear:
+    label: "Winter Coats"
+    kind: apparel
+    shopify_collection: "Winter Coats"
+    keywords: [mens winter coat, womens winter coat, puffer jacket]
+  apparel:
+    label: "Hoodies, Sweaters & Pants"
+    kind: apparel
+    shopify_collection: "Apparel"
+    keywords: [mens hoodie, womens hoodie, sweatshirt, sweater, jogger pants, winter hat beanie]
+
+# ---------------------------------------------------------------------------
+sources:
+  max_queries_per_source: 12     # API-call budget per source per run (round-robin over categories)
+  results_per_query: 20
+  slickdeals: { enabled: true }  # headline-only leads, always flagged for manual checking
+  instore_csv: data/instore_finds.csv
+
+# ---------------------------------------------------------------------------
+# Profit rules
+# ---------------------------------------------------------------------------
+scoring:
+  min_roi: 0.30                  # 30%
+  min_profit: 5.00               # dollars per unit
+  min_percent_off: 15            # skip deals discounted less than this (0 = off). Ignored if list price unknown.
+  buy_tax_rate: 0.07             # sales tax you pay when buying (set 0 if you hold a resale certificate)
+  shopify_fee_pct: 0.029
+  shopify_fee_fixed: 0.30
+  shipping_estimates:            # what you expect to pay to ship one unit; category key, then kind, then default
+    default: 6.50
+    sneakers: 10.00
+    outerwear: 11.00
+    apparel: 6.00
+    toy: 7.00
+    seasonal: 6.00
+  resale_basis: min              # min | average | ebay | amazon  (min = most conservative)
+  resale_haircut: 0.03           # shave this much off the market price
+  min_demand: 0                  # 0-100; 0 = don't filter on demand
+  enrich_limit: 80               # look up resale data for the N deepest discounts per run
+  hide_seen_unchanged: true      # hide deals you already saw whose price did not change
+
+pricing:                         # how your Shopify price is set
+  undercut_pct: 0.03             # list this far below the market price
+  fallback_markup: 1.60          # only used when there is no market data (shown as REVIEW)
+  round_to_99: true
+  # compare-at (strike-through) price. Google/FTC rules say a "was" price must be real.
+  #   none        = never set one (safe default)
+  #   retail_list = the retailer's list price (only use if you accept the risk)
+  #   market      = the market reference price used for resale
+  compare_at_mode: none
+
+safety:
+  # Items from these brands are REJECTED automatically (e.g. brands that sent you a cease-and-desist).
+  restricted_brands: []
+  # Flagged BRAND_CAUTION: allowed, but confirm you can resell (authorization / invoices may be needed).
+  caution_brands: [mattel, barbie, hot wheels, lego, disney, hasbro, funko, nerf]
+  # Footwear/apparel from these brands are flagged VERIFY_SOURCING (counterfeit risk, brand enforcement).
+  authenticity_brands: [nike, jordan, adidas, new balance, puma, ugg, north face, patagonia, carhartt, champion, under armour, columbia]
+  cpsc_recall_check: true
+
+# ---------------------------------------------------------------------------
+shopify:
+  api_version: "2026-10"         # if Shopify rejects it, use one from https://shopify.dev/docs/api/usage/versioning
+  location_name: ""              # inventory location; blank = first active location
+  upload_retailer_images: false  # keep false unless you have the right to use the image
+  default_weight_oz: { toy: 24, footwear: 40, apparel: 20, seasonal: 16 }
+  extra_tags: []
+
+reports:
+  top_n_word: 25
+  embed_images: true
+  rejected_in_word: 40
+
+promo:
+  calendar_days: 30
+  posts_per_day: 3
+  platforms: [facebook, instagram, tiktok, snapchat, threads, whatsapp, youtube]
+  best_times: { facebook: "12:00", instagram: "18:00", tiktok: "19:00", snapchat: "20:00", threads: "09:00", whatsapp: "10:00", youtube: "15:00" }
+  extra_hashtags: []
+
+video:
+  top_n: 5
+  render_slideshows: false       # needs ffmpeg and your own photos in photos/<deal_id>/
