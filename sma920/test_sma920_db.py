@@ -32,8 +32,14 @@ def test_bad_action_is_rejected_and_nothing_is_saved():
     bad = rows() + [{"ticker": "BAD", "action": "WHAT", "reason": "x"}]
     with sma920_db.connect(URL) as conn:
         conn.execute("DROP TABLE IF EXISTS sma920_decisions, sma920_runs CASCADE")
+        conn.commit()
+        sma920_db.save_run(conn, run_kind="signal", source="SIMULATED", signal_date="2026-12-10",
+                           dry_run=True, watchlist_size=3, rows=rows())      # a good run already stored
+        conn.commit()
         with pytest.raises(Exception):
             sma920_db.save_run(conn, run_kind="signal", source="SIMULATED", signal_date="2026-12-11",
                                dry_run=True, watchlist_size=4, rows=bad)
         conn.rollback()
-        assert conn.execute("SELECT count(*) FROM sma920_runs").fetchone()[0] == 0
+        # the failed day left no run row and the earlier good run is untouched
+        assert conn.execute("SELECT count(*) FROM sma920_runs").fetchone()[0] == 1
+        assert conn.execute("SELECT count(*) FROM sma920_runs WHERE signal_date='2026-12-11'").fetchone()[0] == 0
